@@ -73,21 +73,21 @@ globalThis.removeEventListener=(k,fn)=>handlers[k]=(handlers[k]||[]).filter(x=>x
  await run(src);await flush();
  assert(q('.ip-standalone'));assert(q('.ip-mini-'+kind));assert(!q('.ip-root'));
  assert.match(q('.ip-standalone-footer').textContent,/已连接/);
- assert.equal(timers.size,1);
+ assert.equal(timers.size,2);const clockHandle=[...timers].find(([id,t])=>t.ms===1000)[0];const sampler=()=>[...timers].find(([id])=>id!==clockHandle)[1];const start=statusCount();timers.get(clockHandle).fn();assert.equal(statusCount(),start);
  assert(run("calls.every(c=>c.object==='iproxy'&&c.method==='status')"),'standalone requested config or a mutating RPC');
  if(kind==='exit'||kind==='all')assert(q('.ip-mini-'+kind).textContent.includes(run('geo.ip')));
- const before=statusCount();await [...timers.values()][0].fn();await flush();assert.equal(statusCount(),before+1);
+ const before=statusCount();await sampler().fn();await flush();assert.equal(statusCount(),before+1);
  await click('运行正常 · 打开 iProxy 总开关设置');
  assert.equal(opened[0],'https://router.example.test/cgi-bin/luci/admin/services/iproxy?iproxy-settings=basic');
  // No opener exists: the independent view continues its own timer.
  assert.equal(globalThis.opener,null);
  run('window.goodMock=mocked;mocked=(s,a)=>{if(s.method==="status")throw new Error("expired");return goodMock(s,a)}');
- await [...timers.values()][0].fn();await flush();
+ await sampler().fn();await flush();
  assert.match(q('.ip-standalone-footer').textContent,/登录已失效/);assert.match(q('.ip-mini-body').textContent,/状态未知/);
  assert(!q('.ip-mini-body').textContent.includes(run('geo.ip')));
- run('mocked=goodMock');await [...timers.values()][0].fn();await flush();assert.match(q('.ip-standalone-footer').textContent,/已连接/);
- const input=q('.ip-sample-select');input.value='5';input.fire('change');await flush();assert.equal([...timers.values()][0].ms,5000);
- (handlers.storage||[]).forEach(f=>f({key:'iproxy.sample.seconds',newValue:'10'}));await flush();assert.equal([...timers.values()][0].ms,10000);
+ run('mocked=goodMock');await sampler().fn();await flush();assert.match(q('.ip-standalone-footer').textContent,/已连接/);
+ const input=q('.ip-sample-select');input.value='5';input.fire('change');await flush();assert.equal(sampler().ms,5000);
+ (handlers.storage||[]).forEach(f=>f({key:'iproxy.sample.seconds',newValue:'10'}));await flush();assert.equal(sampler().ms,10000);
  (handlers.pagehide||[]).forEach(f=>f({persisted:false}));assert.equal(timers.size,0);
  console.log('PASS independent document '+kind+': no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup');process.exit(0);
 })().catch(e=>{console.error(e);process.exit(1)})

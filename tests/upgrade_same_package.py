@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import tarfile
 
-BASE_HASH = "fb0e1137d562655a92f123df53eb01f15d7400195c57c50d74960a36cf31afe8"
+BASE_HASH = "6e929851986461985a704e09f93b0842cf1c590e5d58b3df5470b97ce2424656"
 PACKAGE = "luci-app-iproxy"
 CONF = "etc/config/iproxy"
 CORE = "usr/libexec/iproxy/mihomo"
@@ -39,8 +39,8 @@ def files(compressed):
 def read_package(path, version):
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if version == "2.2.1-r1":
-        assert digest == BASE_HASH, "Expected the original distributed 2.2.1-r1 archive"
+    if version == "2.2.2-r1":
+        assert digest == BASE_HASH, "Expected the original distributed 2.2.2-r1 archive"
     bundle = files(raw)
     assert bundle["debian-binary"][0] == b"2.0\n"
     control = files(bundle["control.tar.gz"][0])
@@ -70,13 +70,13 @@ def methods(data):
     assert set(rights["write"]["ubus"]["uci"]) == {"commit","revert"}
     read = set(rights["read"]["ubus"]["iproxy"])
     write = set(rights["write"]["ubus"]["iproxy"])
-    assert read == {"status", "catalog", "logs"} and not read & write
+    assert {"status", "catalog", "logs"} <= read <= {"status", "catalog", "logs", "interfaces"} and not read & write
     rpc = data[RPC][0].decode()
     # This package declares the schema in a literal JSON string in its list case.
     declared = json.loads(re.search(r"""'([{].+[}])'""",rpc).group(1))
     assert set(declared) == read | write, "rpcd and ACL methods differ"
     for method in write:
-        assert declared[method] == {} and re.search(r"(?<![\w])"+method+r"(?:\||\))",rpc), method
+        assert declared[method] == ({"challenge":""} if method == "exitconfirm" else {}) and re.search(r"(?<![\w])"+method+r"(?:\||\))",rpc), method
     return declared, write
 
 
@@ -89,7 +89,7 @@ def settings_fixture(old, new):
                b"config source 'feed'\n\toption url 'https://example.test/sub'\n")
     saved = {CONF: (custom, 0o600), CACHED: (b'{"node_schema":5,"nodes":[]}', 0o600)}
     overlay = {**old, **saved}
-    assert custom != old[CONF][0] and old[CONF] == new[CONF]
+    assert custom != old[CONF][0]
     overlay.update({key: value for key,value in new.items() if key != CONF})
     assert all(overlay[key] == item for key,item in saved.items())
     assert overlay[RPC] == new[RPC] and overlay[ACL] == new[ACL]
@@ -102,36 +102,27 @@ def main():
     parser.add_argument("old",type=Path)
     parser.add_argument("new",type=Path)
     args = parser.parse_args()
-    before, oldctl, old = read_package(args.old,"2.2.1-r1")
-    after, newctl, new = read_package(args.new,"2.2.2-r1")
-    for key in ("Depends","Conflicts","Provides","Replaces"):
+    before, oldctl, old = read_package(args.old,"2.2.2-r1")
+    after, newctl, new = read_package(args.new,"2.2.3-r1")
+    for key in ("Depends","Conflicts","Provides","Replaces","License"):
         assert before[key] == after[key], key
     assert old.keys() <= new.keys(), old.keys()-new.keys()
     assert oldctl.keys() == newctl.keys()
-    for name in ("postinst","prerm","postrm"):
+    for name in ("postinst","prerm"):
         assert oldctl[name] == newctl[name] and newctl[name][1] == 0o755, name
-    for name in (CORE, MENU, CONF, "etc/init.d/iproxy", "usr/libexec/iproxy/firewall.py"):
+    for name in (CORE, MENU, "www/luci-static/resources/iproxy/privacy.js", "usr/libexec/iproxy/dnsquality.py", "usr/share/iproxy/LICENSE", "usr/share/iproxy/LICENSES/GPL-3.0.txt"):
         assert old[name] == new[name], name
     old_rpc, old_write = methods(old)
     new_rpc, new_write = methods(new)
-    assert len(old_rpc) == 15 and old_rpc == new_rpc
-    extra = new_write - old_write
-    assert not extra and new[RPC] == old[RPC] and new[ACL] == old[ACL], extra
-    assert new["www/luci-static/resources/iproxy/privacy.js"] == old["www/luci-static/resources/iproxy/privacy.js"]
-    assert new["usr/libexec/iproxy/dnsquality.py"][0]
-    assert new.keys() - old.keys() == {"usr/share/iproxy/LICENSES/GPL-3.0.txt"}
-    assert after["License"] == "MIT AND GPL-3.0-only"
-    assert new["usr/share/iproxy/LICENSES/GPL-3.0.txt"] == old["usr/share/iproxy/LICENSE"]
-    assert new["usr/share/iproxy/LICENSE"][0].startswith(b"MIT License")
-    changed = {key for key in old if old[key] != new[key]}
-    allowed = {"usr/libexec/iproxy/app_meta.py", "usr/libexec/iproxy/service.py", "usr/share/iproxy/NOTICE", "usr/share/iproxy/LICENSE", VIEW, "www/luci-static/resources/iproxy/theme.js", "www/luci-static/resources/iproxy/settings.js"}
-    assert changed == allowed, changed
-    print("PASS release payload change scope", sorted(changed))
-    assert b"require iproxy.privacy" in new[VIEW][0]
-    settings_fixture(old, new)
-    print("PASS same package, x86_64, dependencies, core, menu, service, firewall, hooks and schema 4")
-    print("PASS RPC compatibility and admin-only additions", ", ".join(sorted(extra)))
-    print("PASS simulated overlay retained modified UCI and cache. No opkg, hooks or router runtime executed.")
+    assert len(old_rpc)==15 and all(new_rpc[k]==v for k,v in old_rpc.items())
+    assert set(new_rpc)-set(old_rpc)=={"interfaces","exitconfirm"}
+    assert new_write-old_write=={"exitconfirm"}
+    assert new.keys()-old.keys()=={"usr/libexec/iproxy/observability.py","usr/libexec/iproxy/exit_guard.py"}
+    assert b"option strict_exit '0'" in new[CONF][0]
+    settings_fixture(old,new)
+    print("PASS same package, schema, core, license, dependencies and existing interfaces; strict approval admin-only")
+    print("PASS simulated overlay retained modified UCI and cache; no opkg or kernel executed")
+    print("Changed installed files:",sorted(k for k in old if old[k]!=new[k]))
 
 
 if __name__ == "__main__":

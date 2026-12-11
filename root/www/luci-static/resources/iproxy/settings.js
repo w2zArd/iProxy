@@ -91,7 +91,7 @@ var tabs = {
 var roles = {pre:'前置',main:'主线路',post:'后置（落地出口）'};
 var actions = {global:'按全局分流',proxy:'强制中转',direct:'直连',block:'禁止外网'};
 var defaults = {
-	enabled:'0',auto_exitip:'1',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
+	enabled:'0',auto_exitip:'1',strict_exit:'0',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
 	pre:'0',post:'0',pre_mode:'auto',main_mode:'auto',post_mode:'fixed',
 	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',
 	socks_lan:'0',socks_port:'1080',dns:'https://1.1.1.1/dns-query',region:'none',region_mode:'combined',region_update:'1',region_hours:'24',
@@ -602,13 +602,33 @@ return baseclass.extend({
 				'保护已接管的局域网设备，限制 IPv6 外网转发。指定直连的设备除外。':
 				'当前关闭了透明代理，此项不会生效。');
 		}
+        function lanSelect(){
+            var choices=Array.isArray(ctx.interfaces)?ctx.interfaces:[],current=get(main,'lan');
+            if(!choices.length||ctx.manualLan)return box('ips-lan-picker',input(main,'lan','局域网入口设备','text','br-lan'),
+                choices.length?button('使用接口列表',function(){ctx.manualLan=false;draw();},'ip-btn',readonly):hint('接口列表暂不可用，可手动输入。'));
+            var search=tag('input','ips-input');search.type='search';search.placeholder='搜索设备名 / 类型 / IP';search.setAttribute('aria-label','搜索局域网接口');search.disabled=readonly;
+            var sel=bind(tag('select','ips-input'),main,'lan','局域网入口设备');
+            function refreshList(){
+                var value=get(main,'lan'),q=String(search.value||'').toLowerCase().trim();
+                sel.replaceChildren();
+                var visible=choices.filter(function(x){return x.name===value||[x.name,x.kind,(x.ipv4||[]).join(' ')].join(' ').toLowerCase().includes(q);});
+                if(value&&!visible.some(function(x){return x.name===value;})){var old=tag('option','',value+' · 当前设备未枚举');old.value=value;sel.appendChild(old);}
+                visible.forEach(function(x){var opt=tag('option','',[x.name,x.kind,x.up?'UP':'DOWN',(x.ipv4||[]).join(' / ')].filter(Boolean).join(' · '));opt.value=x.name;sel.appendChild(opt);});
+                sel.value=value;
+            }
+            search.addEventListener('input',refreshList);sel.addEventListener('change',function(){if(sel.value)set(main,'lan',sel.value);});refreshList();
+            return box('ips-lan-picker',box('ips-control',search),box('ips-control',sel),button('手动输入',function(){ctx.manualLan=true;draw();},'ip-btn',readonly));
+        }
 		function basic() {
 			return box('',header('常规设置'),
 				card(flag(main,'enabled','iProxy 总开关','关闭总开关将解除断网保护。需要保留保护时，请只停止核心。'),
-                    flag(main,'auto_exitip','连接成功后自动检测公网出口','每次新链路就绪时经最终代理出口访问 IP.SB 一次；不访问浏览器侧或伪装检测站。可关闭。'),
+                    flag(main,'auto_exitip','连接成功后自动检测公网出口','每次新链路就绪时经最终代理出口访问 IP.SB；不访问浏览器侧或其他自查站。可关闭。',true),
+                    flag(main,'strict_exit','严格出口确认','首次出口、出口变化或检测失败时锁定受管设备；只有确认当前有效 IP 后才放行。定期复检；不保证检测间隔内无变化。要求透明代理、断网保护，关闭独立流媒体；自动组使用 iProxy 自定义策略。',true),
+                    on(main,'auto_exitip')?flag(main,'exit_retry','公网出口检测失败自动重试','仅重试最终代理出口查询；停止或切换线路后取消旧任务。',true):null,
+                    (on(main,'auto_exitip')&&on(main,'exit_retry')||on(main,'strict_exit'))?line('公网出口重试间隔','严格模式也使用此间隔进行周期复检。',select(main,'exit_retry_seconds','公网出口重试间隔',[[15,'15 秒'],[30,'30 秒'],[60,'60 秒'],[120,'2 分钟'],[300,'5 分钟']]),'ips-with-input'):null,
 					flag(main,'transparent','透明代理','接管下方局域网入口的 IPv4 流量。关闭后仅提供已启用的 SOCKS5 入口。',true),
 					protection(),
-					line('局域网入口设备','填写系统设备名，例如 br-lan 或 eth1.1。',input(main,'lan','局域网入口设备','text','br-lan'),'ips-with-input')),
+					line('局域网入口设备','从系统设备中选择；请确认该设备实际接收客户端流量。',lanSelect(),'ips-with-input')),
 				ctx.status?.lan_suggestion&&ctx.status.lan_suggestion!==get(main,'lan')?notice('系统报告的 LAN 设备为 '+ctx.status.lan_suggestion+'。请核对当前接管入口，确认后再修改。'):null,
 				notice('请确认客户端实际经过此入口。其他 VLAN 和未接管的网段不受保护。启用前请停用其他透明代理，并关闭软硬件流量分载（网络加速）。'),
 				!on(main,'transparent')&&!on(main,'socks_lan')?notice('当前没有可用入口，请在 SOCKS5 中开启局域网接入或启用透明代理。'):null);
@@ -757,6 +777,8 @@ return baseclass.extend({
 			if (readonly) return false;
 			clearError();
 			function m(key) {return get(main,key);}
+            if(on(main,'strict_exit')&&(!on(main,'transparent')||!on(main,'kill_switch')||on(main,'stream')))return fail('basic','strict_exit','严格出口模式需要透明代理、断网保护开启，且关闭独立流媒体出口。');
+			if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
 			if (!/^[A-Za-z0-9_.-]{1,15}$/.test(m('lan')) || ['lo','.','..'].indexOf(m('lan'))!==-1)
 				return fail('basic','lan','请填写有效的局域网设备名，最多 15 个字符。');
             for(var key of ['bootstrap_dns','bootstrap_fallback','node_dns','node_dns_fallback'])if(!bootstrapDNS(m(key)))return fail('policy',key,'请填写 IPv4 DNS 地址或 IPv4 形式的 TCP / DoH / DoT 端点，或留空。');

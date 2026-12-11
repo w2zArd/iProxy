@@ -313,4 +313,18 @@ dialog.ip-privacy-dialog{width:min(810px,94vw)}
 .ip-standalone .ip-mini-detached{position:relative;min-height:0;max-height:none;flex:1;overflow:visible;width:100%}
 .ip-standalone .ip-mini-head{padding-top:6px}.ip-standalone .ip-mini-body{padding:10px 12px}
 .ip-standalone-footer{border-top:1px solid var(--line);font-size:11px}.ip-standalone-footer .ip-btn{padding:3px 6px;font-size:11px}
+/* 2.2.3: consistent status controls, stable plot geometry and isolated mini view. */
+.ip-brand>div{display:flex;align-items:center;align-self:center;line-height:1}
+.ip-shell .ip-brand button.ip-state-button,.ip-shell .ip-brand button.ip-status-guard{display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 8px;margin:0;gap:5px;line-height:18px;font-size:12px;font-weight:500;letter-spacing:0;border-radius:6px;border:1px solid #354a59;background:transparent}
+.ip-shell .ip-brand button.ip-green{background:#1a3d38;color:var(--green);border-color:#25564e}
+.ip-shell .ip-brand button.ip-warn{background:#3c302d;color:var(--orange);border-color:#644638}
+.ip-shell .ip-brand button.ip-bad{background:#422c37;color:var(--red);border-color:#724152}
+.ip-plot>svg{width:100%;max-width:none;flex-shrink:0;align-self:stretch}
+.ip-plot-empty{position:absolute;left:0;right:0;top:43%;text-align:center;pointer-events:none}
+.ip-switch-record{margin:9px 0}.ip-exit-retry{font-size:12px;margin-top:6px}
+.ips .ips-lan-picker{display:grid;gap:7px;flex:0 1 49%;min-width:145px}.ips .ips-lan-picker .ip-btn{justify-content:center}
+html.iproxy-standalone-page [data-iproxy-standalone-hidden]{display:none!important}
+html.iproxy-standalone-page :is(.showSide,#mainmenu-open,#menu-toggle,.menu-toggle,.sidebar-toggle,#toggle-menu){display:none!important}
+html.iproxy-standalone-page .ip-standalone{z-index:2147483647}
+@media(min-width:950px){.ip-live>.ip-stats{grid-template-columns:repeat(6,minmax(0,1fr))}}
 `});

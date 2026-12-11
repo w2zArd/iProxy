@@ -10,7 +10,7 @@ if [ -z "$IPKG_INSTROOT" ]; then
                 case "$key" in *[!0-9a-f]*) continue;; esac
                 [ "${#key}" -ne 64 ] || rm -f "$f"
             done
-            rm -f /etc/iproxy/cache/last /etc/iproxy/cache/summary
+            rm -f /etc/iproxy/cache/last /etc/iproxy/cache/summary /etc/iproxy/approved-exit.json
             rmdir /etc/iproxy/cache /etc/iproxy 2>/dev/null || true
         fi
         if [ ! -L /var/run/iproxy ] && [ -d /var/run/iproxy ]; then
@@ -18,7 +18,7 @@ if [ -z "$IPKG_INSTROOT" ]; then
                 cd /var/run/iproxy || exit 0
                 rm -f status.json core.log config.yaml core.pid cache.db measurements.json \
                     standalone.json standalone-results.json sync.json sync.lock standalone.lock \
-                    supervisor.lock cache.lock probe reload refresh cn.mrs cn-site.mrs \
+                    supervisor.lock cache.lock probe reload refresh switch-history.json exit-confirm.json exit-recheck cn.mrs cn-site.mrs \
                     hk.mrs tw.mrs sg.mrs jp.mrs us.mrs
             )
             rmdir /var/run/iproxy 2>/dev/null || true

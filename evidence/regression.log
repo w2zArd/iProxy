@@ -1,3 +1,12 @@
+test_health_phase_percentiles_and_reset (test_223.Monitoring.test_health_phase_percentiles_and_reset) ... ok
+test_history_exact_reason_and_observed_fallback (test_223.Monitoring.test_history_exact_reason_and_observed_fallback) ... ok
+test_interface_enumeration (test_223.Monitoring.test_interface_enumeration) ... ok
+test_failure_and_expiry (test_223.Strict.test_failure_and_expiry) ... ok
+test_first_and_changed_exit_require_confirmation (test_223.Strict.test_first_and_changed_exit_require_confirmation) ... ok
+test_persist_error_does_not_confirm (test_223.Strict.test_persist_error_does_not_confirm) ... ok
+test_retries_are_required_in_strict_mode (test_223.Strict.test_retries_are_required_in_strict_mode) ... ok
+test_strict_kernel_lock_requires_transparent_and_guard (test_223.Strict.test_strict_kernel_lock_requires_transparent_and_guard) ... ok
+test_supervisor_rejects_stale_challenges_and_locks (test_223.Strict.test_supervisor_rejects_stale_challenges_and_locks) ... ok
 test_changed_landing_discards_pending (test_auto_exit.AutoExit.test_changed_landing_discards_pending) ... ok
 test_do_not_query_until_paths_available_or_enabled (test_auto_exit.AutoExit.test_do_not_query_until_paths_available_or_enabled) ... ok
 test_failure_does_not_retry_each_status (test_auto_exit.AutoExit.test_failure_does_not_retry_each_status) ... ok
@@ -150,7 +159,7 @@ test_unknown_and_invalid_labels (test_selfreport.SelfReport.test_unknown_and_inv
 test_live_main_fault_keeps_fixed_landing (test_switch_live.SwitchLive.test_live_main_fault_keeps_fixed_landing) ... ok
 
 ----------------------------------------------------------------------
-Ran 150 tests in 3.730s
+Ran 159 tests in 3.674s
 
 OK (skipped=1)
 迁移完成，配置和缓存已逐文件校验。总开关仍关闭，请重新登录 LuCI，核对配置后再启用。

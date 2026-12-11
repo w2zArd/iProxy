@@ -31,7 +31,9 @@ def _options(main):
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", lan) or lan in ("lo", ".", ".."):
         raise ValueError("无效的 LAN 设备名")
     transparent = str(main.get("transparent", "1")) == "1"
-    guard = transparent and str(main.get("kill_switch", "1")) == "1"
+    strict = str(main.get('strict_exit','0'))=='1'
+    if strict:transparent=True
+    guard = transparent and (strict or str(main.get("kill_switch", "1")) == "1")
     socks = 0
     if str(main.get("socks_lan", "0")) == "1":
         socks = int(main.get("socks_port", 1080))

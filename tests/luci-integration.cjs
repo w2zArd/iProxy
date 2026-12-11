@@ -83,6 +83,9 @@ function dnsDemo(main,samples){
 const st={
   dns_quality:dnsDemo(cfg.main,dnsDemoSamples),
   diagnostic_run:'0000000000000001',
+  server_time:now,core_started_at:now-900,connected_at:now-800,
+  request_latency:{stamp:now,ttfb_ms:207,https_ms:210,dns_ms:68,connect_ms:64,tls_ms:76,wait_ms:67},
+  switch_history:[{stamp:now-120,role:'MAIN',before:'香港 Reality 01',after:'日本 · 东京 02',reason:'fault',detail:'故障自动转移',before_delay:0,after_delay:64,failed:2}],
   running:true,healthy:true,guard:true,guard_bound:true,lan_present:true,supervising:true,lan:'br-lan',
   checks:{https:{ok:true,message:'HTTP 204',ms:207},dns:{ok:true,message:'已解析 example.org',ms:68},stamp:now},
   core:'v1.19.34',updated:new Date((now-12*60)*1000).toISOString().replace('T',' ').slice(0,19),
@@ -153,7 +156,9 @@ function reply(req) {
         current_roles:n.current?[n.role]:[],
         paths:{[n.role]:{delay:n.delay,alive:n.alive,history:n.history}}}));
       result={nodes:entries,total:nodes.length,offset,version:'c1e811fd0f3c9d1a67a5'};
-    } else if (method==='exitip') result={ok:true,geo,stamp:now,ms:207};
+    } else if (method==='interfaces') result={ok:true,interfaces:[{name:'br-lan',kind:'bridge',up:true,ipv4:['192.168.0.2/24']},{name:'eth0',kind:'ether',up:true,ipv4:['192.168.0.2/24']},{name:'pppoe-wan',kind:'ppp',up:false,ipv4:[]}]};
+    else if (method==='exitconfirm') { if(st.strict_exit?.challenge===args.challenge&&st.strict_exit?.current){st.strict_exit={...st.strict_exit,blocked:false,approved:st.strict_exit.current,challenge:null,reason:'本次出口已手动确认'};result={ok:true,message:'模拟确认成功'};}else result={ok:false,message:'模拟确认已过期'}; }
+    else if (method==='exitip') result={ok:true,geo,stamp:now,ms:207};
     else if (method==='selfreport') result={ok:true,ip:geo.ip,vpn:false,proxy:false,tor:false,hosting:false,zone:'Asia/Tokyo',stamp:now,run:st.diagnostic_run};
     else if (method==='stack') result={ok:true,ip:geo.ip,os:'Linux',mss:1300,stamp:now,run:st.diagnostic_run};
     else if (method==='timing') result={ok:true,ip:geo.ip,tcp:15,tls:221,suspected:true,mss:1300,stamp:now,run:st.diagnostic_run};

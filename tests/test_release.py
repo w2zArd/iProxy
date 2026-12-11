@@ -17,8 +17,8 @@ import app_meta, firewall, monitor, protection, regional, service, subscriptions
 
 class Release(unittest.TestCase):
     def test_release_identity(self):
-        self.assertEqual(app_meta.VERSION,'2.2.2-r1')
-        self.assertEqual(app_meta.USER_AGENT,'iProxy/2.2.2')
+        self.assertEqual(app_meta.VERSION,'2.2.3-r1')
+        self.assertEqual(app_meta.USER_AGENT,'iProxy/2.2.3')
         self.assertIn(app_meta.VERSION,(ROOT/'www/luci-static/resources/view/iproxy.js').read_text())
         self.assertEqual((ROOT/'usr/share/iproxy/NOTICE').read_bytes(),(BASE/'NOTICE').read_bytes())
         self.assertIn(app_meta.VERSION,(BASE/'NOTICE').read_text())
@@ -56,8 +56,8 @@ class Release(unittest.TestCase):
             self.assertEqual(rights[level]['uci'],['iproxy'])
             allowed.update(rights[level]['ubus']['iproxy'])
         self.assertEqual(set(declared),allowed)
-        self.assertEqual(set(rights['read']['ubus']['iproxy']),{'catalog','status','logs'})
-        self.assertEqual(len(allowed),15)
+        self.assertEqual(set(rights['read']['ubus']['iproxy']),{'catalog','status','logs','interfaces'})
+        self.assertEqual(len(allowed),17)
 
     def test_guard_and_routing_names(self):
         self.assertEqual((firewall.TABLE,telemetry.TABLE,firewall.MARK),('iproxy','iproxy_monitor','0x49505258'))
@@ -87,7 +87,7 @@ class Release(unittest.TestCase):
             resp.headers={};resp.read.return_value=b'abc'
             subscriptions.fetch('https://example.org/sub')
             req=opener.return_value.open.call_args.args[0]
-            self.assertEqual(req.get_header('User-agent'),'mihomo/1.19.34 iProxy/2.2.2')
+            self.assertEqual(req.get_header('User-agent'),'mihomo/1.19.34 iProxy/2.2.3')
 
     def test_internal_probe_name_maps_back_to_catalog(self):
         cfg={'main':{'.type':'main'},'a':{'.type':'node','server':'192.0.2.2','port':1080,'label':'AA'}}

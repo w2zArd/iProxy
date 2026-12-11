@@ -48,7 +48,7 @@ const root=new Node('body'),ids={};
 for (const id of ['mount','fault','check','reset','example','exampleNote'])root.append(ids[id]=new Node(id==='mount'?'div':'button'));
 const document={body:root,getElementById:i=>ids[i],createTextNode:s=>Object.assign(new Node('#text',null,3),{data:String(s)}),createElement:s=>new Node(s),createElementNS:(ns,s)=>new Node(s,ns),createDocumentFragment:()=>new Node('#fragment',null,11),querySelector:s=>root.querySelector(s)}
 // Drive polls by hand so tests can count active timers and status calls exactly.
-const timers=new Map(),preferences=new Map()
+const timers=new Map(),preferences=new Map();let clockHandle;const sampler=()=>[...timers].find(([id])=>id!==clockHandle)?.[1]
 globalThis.localStorage={getItem:k=>preferences.get(k)??null,setItem:(k,v)=>preferences.set(k,v)}
 Object.assign(globalThis,{Node,Option,document,window:globalThis,requestAnimationFrame:fn=>fn(),confirm:()=>true,
  setInterval:(fn,ms)=>{const id=Symbol();timers.set(id,{fn,ms});return id},clearInterval:id=>timers.delete(id)})
@@ -65,8 +65,8 @@ async function checkSample(seconds){
  const input=q('.ip-sample-select')
  assert.equal(input.getAttribute('aria-label'),'采样间隔')
  input.value=String(seconds);input.fire('change');await flush()
- assert.equal(timers.size,1,'expected one active dashboard timer')
- const [{fn,ms}]=timers.values();assert.equal(ms,seconds*1000)
+ assert.equal(timers.size,2,'expected one status timer and one display clock')
+ const {fn,ms}=sampler();assert.equal(ms,seconds*1000)
  const before=statusCount();await fn();await flush()
  assert.equal(statusCount(),before+1,'one status RPC per sample')
  assert.equal(q('.ip-sample-select').value,String(seconds))
@@ -91,7 +91,7 @@ async function miniWindows(){
  assert(!conn.classList.contains('ip-folded'))
  assert.equal(statusCount(),before)
  for(const seconds of [1,5,10,30,2])await checkSample(seconds)
- assert.equal(timers.size,1)
+ assert.equal(timers.size,2)
  assert.equal(q('.ip-mini-flow'),flow)
  assert(flow.classList.contains('ip-folded'))
  await click('展开实时流量')
@@ -120,11 +120,11 @@ async function miniWindows(){
 }
 ;(async()=>{
  await run(src);await flush()
- assert.equal(timers.size,1);assert.equal([...timers.values()][0].ms,2000)
+ assert.equal(timers.size,2);clockHandle=[...timers].find(([id,t])=>t.ms===1000)[0];assert.equal(sampler().ms,2000);const oldStatus=statusCount();timers.get(clockHandle).fn();assert.equal(statusCount(),oldStatus)
  assert.equal(preferences.size,0)
  assert.equal(q('.ip-sample-select').value,'2')
  assert.deepEqual(q('.ip-sample-select').querySelectorAll('option').map(n=>n.value),['1','2','5','10','30'])
- assert.match(q('.ip-end').textContent,/2\.2\.2-r1 正式版/)
+ assert.match(q('.ip-end').textContent,/2\.2\.3-r1/)
  assert.match(q('.ip-exit-dns').textContent,/198\.51\.100\.40/)
  assert.match(q('.ip-dns-quality').textContent,/P50|P95/);assert.match(q('.ip-dns-quality').textContent,/8.3%/);assert.match(q('.ip-dns-quality').textContent,/缓存命中率未采集/)
  const dnsCard=q('.ip-dns-quality'),dnsPlot=q('.ip-dns-trend');await run('update()');assert.equal(q('.ip-dns-quality'),dnsCard);assert.equal(q('.ip-dns-trend'),dnsPlot)
@@ -179,7 +179,7 @@ async function miniWindows(){
  assert.doesNotMatch(q('.ip-mini-exit').textContent,/60%|核心已停止/)
  await click('关闭出口状态');assert(!q('.ip-mini'))
  await click('核心日志');assert(q('.ip-core-log'));await click('关闭')
- assert.equal(timers.size,1)
+ assert.equal(timers.size,2)
  // An old observation must not complete a score after a restart on the same route.
  run(`window.origMock=mocked;mocked=(spec,args)=>{
      const data=origMock(spec,args)

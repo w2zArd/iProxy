@@ -3,11 +3,11 @@
     "description": "Manage iProxy settings, private subscriptions and service",
     "read": {
       "uci": ["iproxy"],
-      "ubus": { "iproxy": ["status", "catalog", "logs"] }
+      "ubus": { "iproxy": ["status", "catalog", "logs", "interfaces"] }
     },
     "write": {
       "uci": ["iproxy"],
-      "ubus": { "uci": ["commit", "revert"], "iproxy": ["exitip", "selfreport", "stack", "timing", "dnscheck", "sync", "refresh", "probe", "standalone_probe", "install", "restart", "stop"] }
+      "ubus": { "uci": ["commit", "revert"], "iproxy": ["exitip", "exitconfirm", "selfreport", "stack", "timing", "dnscheck", "sync", "refresh", "probe", "standalone_probe", "install", "restart", "stop"] }
     }
   }
 }

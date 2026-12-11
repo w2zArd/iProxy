@@ -1,4 +1,0 @@
-PASS sub-millisecond ticks, uniform circles, pixel-size geometry at 375/900/1600/1920px
-PASS five mini types, two simultaneous real popups, shared one-second sampling, return and native close, chart resize
-PASS blocked-popup and simulated PiP capability/single-window branch (not native PiP)
-PASS dashboard cleanup, no additional outbound requests or JS errors

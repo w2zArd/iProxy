@@ -105,6 +105,9 @@ def build(main, pools, secret):
         raise ConfigError('DNS 探测域名必须是完整域名')
     number(main.get('test_timeout',6),3,12,'出口检测超时')
     transparent = flag(main, 'transparent', True)
+    strict = flag(main,'strict_exit')
+    if strict and (not transparent or not flag(main,'kill_switch',True) or flag(main,'stream')):
+        raise ConfigError('严格出口模式要求透明代理及断网保护开启，且关闭独立流媒体出口')
     interval = number(main.get('interval',300),30,3600,'检测间隔')
     number(main.get('update_hours',12),1,720,'更新间隔')
     tolerance = number(main.get('tolerance',50),0,1000,'延迟容差')
@@ -196,6 +199,8 @@ def build(main, pools, secret):
         last=role_name
         candidates=leaves
         candidate_labels={p['name']:p.get('_source','')+' / '+p.get('_original',p['name']) for p in pool}
+    if strict and any(g['type']=='load-balance' or (g['type']!='select' and len(g['proxies'])>1) for g in groups):
+        raise ConfigError('严格出口模式要求固定节点或 iProxy 自定义切换，不能使用核心自主切换的多节点组')
     if len(proxies)>1500:
         raise ConfigError('启用的节点总数超过 1500，请缩小筛选范围')
     def local(name, port, group):

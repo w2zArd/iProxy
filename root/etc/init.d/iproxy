@@ -7,9 +7,11 @@ EXTRA_HELP="        unlock   Stop and explicitly release the iProxy guard"
 APP=/usr/libexec/iproxy/service.py
 PROTECTION=/usr/libexec/iproxy/protection.py
 guard_requested() {
-    [ "$(uci -q get iproxy.main.enabled)" = 1 ] &&
+    [ "$(uci -q get iproxy.main.enabled)" = 1 ] || return 1
+    [ "$(uci -q get iproxy.main.strict_exit)" = 1 ] || {
         [ "$(uci -q get iproxy.main.transparent)" != 0 ] &&
         [ "$(uci -q get iproxy.main.kill_switch)" != 0 ]
+    }
 }
 emergency_lock() {
     # Last resort on Python/config failure. Never flush an existing table.
