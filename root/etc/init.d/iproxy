@@ -1,0 +1,101 @@
+#!/bin/sh /etc/rc.common
+START=18
+STOP=89
+USE_PROCD=1
+EXTRA_COMMANDS="unlock"
+EXTRA_HELP="        unlock   Stop and explicitly release the iProxy guard"
+APP=/usr/libexec/iproxy/service.py
+PROTECTION=/usr/libexec/iproxy/protection.py
+guard_requested() {
+    [ "$(uci -q get iproxy.main.enabled)" = 1 ] &&
+        [ "$(uci -q get iproxy.main.transparent)" != 0 ] &&
+        [ "$(uci -q get iproxy.main.kill_switch)" != 0 ]
+}
+emergency_lock() {
+    # Last resort on Python/config failure. Never flush an existing table.
+    guard_requested || return 1
+    local lan="$(uci -q get iproxy.main.lan)"
+    lan="${lan:-br-lan}"
+    case "$lan" in *[!0-9a-zA-Z_.-]*|.|..|lo) return 1;; esac
+    [ "${#lan}" -le 15 ] || return 1
+    nft list table inet iproxy >/dev/null 2>&1 && return 1
+    nft -f - <<EOF
+create table inet iproxy
+table inet iproxy {
+ chain guard { type filter hook forward priority -180; policy accept; iifname "$lan" drop; }
+ chain inlet { type filter hook input priority -180; policy accept; iifname "$lan" meta l4proto { tcp, udp } th dport 53 drop; }
+ chain iproxy_0000000000000000 { }
+}
+EOF
+}
+start_service() {
+    [ "$(uci -q get iproxy.main.enabled)" = 1 ] || return 0
+    /usr/bin/python3 -B "$APP" arm || {
+        logger -t iproxy "Cannot arm iProxy firewall, attempting emergency lock"
+        emergency_lock
+        return 1
+    }
+    procd_open_instance main
+    procd_set_param command /usr/bin/python3 -B "$APP" run
+    procd_set_param respawn 3600 3 0
+    procd_set_param term_timeout 10
+    procd_set_param stderr 1
+    procd_close_instance
+}
+service_triggers() {
+    procd_add_reload_trigger iproxy
+}
+reload_service() {
+    if [ "$(uci -q get iproxy.main.enabled)" = 1 ]; then
+        start
+        /usr/bin/python3 -B "$APP" reload
+    else
+        stop_if_registered || return 1
+        start
+    fi
+}
+restart() {
+    reload_service
+}
+not_registered() {
+    # A failed ubus query is not proof that a service is absent.
+    local snapshot
+    snapshot="$(ubus call service list '{"name":"iproxy"}' 2>/dev/null)" || return 1
+    # BusyBox tr on OpenWrt may be built without character class support.
+    [ -n "$snapshot" ] && [ "$(printf '%s' "$snapshot" | tr -d ' \t\r\n')" = '{}' ]
+}
+stop_service() {
+    # rc.common calls this just before procd_kill. If the service has
+    # already been removed, reconcile state without deleting it again.
+    case "$action" in
+        stop|shutdown)
+            if not_registered; then
+                service_stopped
+                exit $?
+            fi
+            ;;
+    esac
+}
+stop_if_registered() {
+    if not_registered; then
+        service_stopped
+    else
+        stop
+    fi
+}
+service_stopped() {
+    if guard_requested; then
+        /usr/bin/python3 -B "$PROTECTION" stop || {
+            emergency_lock || :
+            return 1
+        }
+    else
+        /usr/bin/python3 -B "$PROTECTION" release
+    fi
+}
+unlock() {
+    stop_if_registered || return 1
+    if guard_requested; then
+        /usr/bin/python3 -B "$PROTECTION" release
+    fi
+}

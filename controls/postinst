@@ -1,0 +1,18 @@
+#!/bin/sh
+[ "${IPKG_NO_SCRIPT}" = 1 ] && exit 0
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "${IPKG_INSTROOT}/lib/functions.sh"
+if [ -z "$IPKG_INSTROOT" ]; then
+    # Never overwrite existing settings when a package does not understand them.
+    if [ -L /etc/config/iproxy ] || [ "$(uci -q get iproxy.main.schema)" != 4 ]; then
+        echo "iProxy: /etc/config/iproxy is not a supported configuration. File preserved." >&2
+        exit 1
+    fi
+    chmod 600 /etc/config/iproxy || exit 1
+fi
+default_postinst "$0" "$@" || exit 1
+if [ -z "$IPKG_INSTROOT" ]; then
+    rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+    /etc/init.d/rpcd reload >/dev/null 2>&1 || echo "iProxy: reload rpcd to refresh the LuCI menu." >&2
+fi
+exit 0

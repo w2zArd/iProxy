@@ -1,0 +1,3 @@
+PASS switchable offline examples: 6 passed, partial, no site, multiple addresses, OS and timing warnings.
+PASS generated preview under Node with simulated DOM: dashboard, privacy score + tooltip + details, 3 shared mini windows, IP masking, 5 sample intervals + single poll, topology + timing states, DNS/chain settings, drafts, landing selection and UCI commit, score reset on route change, stop/recover, restart during RPC and expiration, logs.
+PASS Node contract: LuCI URI, menu/view/modules, rpcd list, ACL, runtime RPC + UCI read/write/commit, timing values/main/fallback/zero/absent/stopped.

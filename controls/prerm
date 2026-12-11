@@ -1,0 +1,18 @@
+#!/bin/sh
+[ -s "${IPKG_INSTROOT}/lib/functions.sh" ] || exit 0
+. "${IPKG_INSTROOT}/lib/functions.sh"
+if [ -n "$IPKG_INSTROOT" ]; then
+    default_prerm "$0" "$@"
+    exit $?
+fi
+# An empty, successful result is the only case where there is no service to stop.
+state="$(ubus call service list '{"name":"iproxy"}' 2>/dev/null)" || exit 1
+case "$(printf '%s' "$state" | tr -d ' \t\r\n')" in
+    '{}') [ "$PKG_UPGRADE" = 1 ] || /etc/init.d/iproxy disable || exit 1 ;;
+    '') exit 1 ;;
+    *) default_prerm "$0" "$@" || exit 1 ;;
+esac
+if [ "$PKG_UPGRADE" != 1 ]; then
+    /usr/bin/python3 -B /usr/libexec/iproxy/protection.py release || exit 1
+fi
+exit 0

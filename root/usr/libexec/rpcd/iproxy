@@ -1,0 +1,12 @@
+#!/bin/sh
+case "$1" in
+list) echo '{"status":{},"logs":{},"catalog":{"offset":0,"limit":0},"sync":{},"exitip":{},"selfreport":{},"stack":{},"timing":{},"dnscheck":{},"refresh":{},"probe":{},"standalone_probe":{},"install":{},"restart":{},"stop":{}}';;
+call)
+	case "$2" in
+	status|logs|catalog|sync|exitip|selfreport|stack|timing|dnscheck|refresh|probe|standalone_probe|install|restart|stop)
+		exec /usr/bin/python3 -B /usr/libexec/iproxy/service.py "rpc-$2"
+		;;
+	*) exit 2;;
+	esac;;
+*) exit 2;;
+esac

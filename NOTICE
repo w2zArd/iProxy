@@ -1,0 +1,17 @@
+iProxy 2.2.2-r1 for x86_64. Original iProxy code and documentation: MIT.
+The plugin is independent of OpenClash and invokes the bundled Mihomo executable as a separate process.
+Third-party components and data retain their original licenses. See LICENSES/GPL-3.0.txt; MIT does not replace those licenses.
+Bundled unmodified Mihomo v1.19.34, copyright MetaCubeX and contributors.
+Source https://github.com/MetaCubeX/mihomo/tree/v1.19.34
+Release https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34
+Bundle source archive includes the source of the same tag, go.mod, go.sum and build scripts.
+Six IP CIDR databases from MetaCubeX/meta-rules-dat (meta/geo/geoip), GPL-3.0.
+https://github.com/MetaCubeX/meta-rules-dat
+https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo/geoip
+Source and checksums are included with the accompanying source archive.
+
+Bundled Douyin domain seed (MRS + text export), MetaCubeX/meta-rules-dat, GPL-3.0.
+https://github.com/MetaCubeX/meta-rules-dat/blob/meta/geo/geosite/douyin.mrs
+Git blob SHA-1 f4163ae5c0fe4f6448c4d0f67df91e4e9af4b732.
+CN IPv4 CIDR set generated from the bundled CN MRS (public IPv4 only).
+Full CN geosite and selected GeoIP may be updated by Mihomo HTTPS providers.

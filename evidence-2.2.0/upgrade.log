@@ -1,0 +1,6 @@
+iProxy_2.1.0-r1_x86_64.ipk 4dbc9a4010ad48201b3b05270e1e0f948853e00f31bcfc448d237802ed419914
+iProxy_2.2.0-r1_x86_64.ipk fd02ab999720955715aab7151bdeba1a97ca7d51b1c57ded2b9d261d5adb7693
+PASS release payload change scope ['usr/libexec/iproxy/app_meta.py', 'usr/libexec/iproxy/monitor.py', 'usr/libexec/iproxy/policy.py', 'usr/libexec/iproxy/service.py', 'usr/share/iproxy/NOTICE', 'www/luci-static/resources/iproxy/settings.js', 'www/luci-static/resources/iproxy/theme.js', 'www/luci-static/resources/view/iproxy.js']
+PASS same package, x86_64, dependencies, core, menu, service, firewall, hooks and schema 4
+PASS RPC compatibility and admin-only additions 
+PASS simulated overlay retained modified UCI and cache. No opkg, hooks or router runtime executed.

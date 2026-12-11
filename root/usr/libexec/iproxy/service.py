@@ -1,0 +1,845 @@
+"""iProxy service manager. Only the supervisor may start Mihomo or promote a candidate."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+from collections import deque
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import firewall
+import capacity
+import quota
+import telemetry
+import dnsquality
+import regional
+import switching
+from app_meta import runtime_name, VERSION as APP_VERSION
+from policy import apply_clients, build, flag, ConfigError, SelectionError, DEFAULT_TEST
+
+BASE=Path('/usr/share/iproxy')
+CORE=Path('/usr/libexec/iproxy/mihomo')
+BIN_HASH='e1140de751b2848973350edcf0ba32d37a1a8ea5833019d8eb6af67151ed4f7a'
+VERSION='v1.19.34'
+RUN=Path('/var/run/iproxy')
+CACHE=Path('/etc/iproxy/cache')
+STATUS=RUN/'status.json'
+STOP=threading.Event()
+LOCK=RUN/'supervisor.lock'
+PID=RUN/'core.pid'
+
+def private(d):
+    d.mkdir(0o700,parents=True,exist_ok=True)
+    if d.is_symlink() or d.stat().st_uid!=os.getuid():raise OSError('Bad working directory')
+    d.chmod(0o700)
+
+def atomic(path,data):
+    temp=path.with_name('.tmp-'+secrets.token_hex(8))
+    try:
+        with temp.open('x',encoding='utf-8') as f:
+            os.fchmod(f.fileno(),0o600)
+            f.write(data)
+        os.replace(temp,path)
+    finally:temp.unlink(missing_ok=True)
+
+def safe_log(text):
+    text=re.sub(r'(?i)\b(?:https?|socks5|vless|vmess|trojan|ss)://[^\s\"\']+', '[URL 已隐藏]',text)
+    text=re.sub(r'(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b','[UUID 已隐藏]',text)
+    text=re.sub(r'(?i)(password|token|secret|uuid|authorization|private-key)\s*[:=]\s*[^\s,}]+',r'\1=[已隐藏]',text)
+    return text
+
+def capture_log(stream):
+    lines=deque(maxlen=160)
+    try:
+        for raw in iter(lambda:stream.readline(4096),b''):
+            lines.append(safe_log(raw.decode(errors='replace')))
+            atomic(RUN/'core.log',''.join(lines)[-64000:])
+    except OSError:pass
+    finally:stream.close()
+
+def read(path,default=''):
+    try:return path.read_text().strip()
+    except OSError:return default
+
+def save_state(state):
+    atomic(STATUS,json.dumps(state,ensure_ascii=False))
+
+def settings(validate_clients=True):
+    # UCI's JSON export preserves list values and escaping in subscription URLs.
+    result=subprocess.check_output(['ubus','call','uci','get','{"config":"iproxy"}'],timeout=8)
+    cfg=json.loads(result)['values']
+    if cfg['main']['.type']!='main':raise ConfigError('没有 main 配置')
+    if validate_clients:apply_clients(cfg)
+    return cfg
+
+def verify():
+    try:
+        with CORE.open('rb') as f:
+            h=hashlib.sha256()
+            for buf in iter(lambda:f.read(524288),b''):h.update(buf)
+        return h.hexdigest()==BIN_HASH
+    except OSError:return False
+
+def cleanup_orphan():
+    raw=read(PID)
+    if raw.isdecimal() and int(raw)>1:
+        try:
+            proc=Path('/proc')/raw
+            if os.path.samefile(proc/'exe',CORE) and str(RUN).encode() in (proc/'cmdline').read_bytes().split(b'\0'):
+                os.kill(int(raw),signal.SIGKILL)
+        except (FileNotFoundError,ProcessLookupError):pass
+    PID.unlink(missing_ok=True)
+
+def main_config():
+    # Available before netifd, even when rpcd has not yet registered its UCI object.
+    def value(key,d):
+        p=subprocess.run(['uci','-q','get','iproxy.main.'+key],capture_output=True,text=True)
+        return p.stdout.strip() if not p.returncode else d
+    try:
+        return settings()['main']
+    except Exception:pass
+    return {k:value(k,v) for k,v in dict(lan='br-lan',transparent='1',kill_switch='1',
+                                         socks_lan='0',socks_port='1080').items()}
+
+def validate(cfg,refresh,token):
+    import subscriptions
+    main=cfg['main']
+    if not flag(main,'enabled'):raise ConfigError('配置已停用')
+    if main.get('schema')!='4':raise ConfigError('配置版本不匹配，请检查 iProxy 配置格式及 schema 版本')
+    if flag(main,'transparent',True):
+        for k in ('flow_offloading','flow_offloading_hw'):
+            v=subprocess.run(['uci','-q','get','firewall.@defaults[0].'+k],capture_output=True,text=True)
+            if v.stdout.strip() in ('1','on','true'):
+                raise ConfigError('检测到流量分载。请先关闭软件及硬件流量分载，重启防火墙后重新启动代理')
+    pools,report,staged,used=subscriptions.collect(cfg,CACHE,refresh)
+    labels={p['name']:dict(subscriptions.public(p),role=role) for role,pool in pools.items() for p in pool}
+    try:
+        config=build(main,pools,token)
+        live={p['name'] for p in config['proxies']+config['proxy-groups']}
+        labels={k:v for k,v in labels.items() if k in live}
+        manager=capacity.Manager(cfg,labels,config)
+    except ConfigError as error:
+        error.sources=report
+        if isinstance(error,SelectionError):
+            error.catalog_updates=(report,staged,used)
+        raise
+    if config['rule-providers']:
+        regional.prepare(config,RUN)
+    temp=RUN/('check-'+secrets.token_hex(8)+'.yaml')
+    try:
+        atomic(temp,json.dumps(config,ensure_ascii=False,allow_nan=False))
+        check=subprocess.run([CORE,'-d',RUN,'-f',temp,'-t'],capture_output=True,timeout=30)
+        if check.returncode:
+            atomic(RUN/'core.log',safe_log((check.stdout+check.stderr).decode(errors='replace')[-16000:]))
+            raise ConfigError('内核拒绝候选配置。请查看核心日志')
+    finally:temp.unlink(missing_ok=True)
+    return config,report,staged,used,labels,manager
+
+def candidate(cfg,refresh,token):
+    # Hold this fd from the first cache read until the supervisor accepts or
+    # discards the candidate. Only a worker thread may wait on this lock.
+    handle=(RUN/'cache.lock').open('a')
+    try:
+        fcntl.flock(handle,fcntl.LOCK_EX)
+        try:return handle,validate(cfg,refresh,token)
+        except SelectionError as missing:return handle,missing
+    except Exception:
+        handle.close()
+        raise
+
+def commit(report,staged,used,prune=True):
+    for f,text in staged.items():
+        if read(f)!=text:atomic(f,text)
+    if staged:atomic(CACHE/'last',time.strftime('%Y-%m-%d %H:%M:%S'))
+    if prune:
+        for f in CACHE.glob('*.json'):
+            if f not in used:f.unlink(missing_ok=True)
+    snapshot=json.dumps(report,ensure_ascii=False)
+    if read(CACHE/'summary')!=snapshot:atomic(CACHE/'summary',snapshot)
+
+def busy(path=None):
+    with (path or LOCK).open('a') as f:
+        try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return True
+    return False
+
+def sync_state():
+    info=json.loads(read(RUN/'sync.json','{}'))
+    active=busy(RUN/'sync.lock')
+    return dict(busy=active,stamp=info.get('stamp',0),
+                message='正在同步订阅' if active else info.get('message',''))
+
+def start_sync():
+    # Pass already-locked file descriptors to the detached child. Concurrent
+    # RPC calls see the busy flag immediately and cannot start a second job.
+    with (RUN/'sync.lock').open('a') as marker,(RUN/'cache.lock').open('a') as cache:
+        try:
+            for fd in (marker,cache):fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return dict(ok=False,message='正在同步或校验订阅，请稍后重试')
+        subprocess.Popen([sys.executable,'-B',__file__,'prefetch'],start_new_session=True,
+                         pass_fds=(marker.fileno(),cache.fileno()),stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return dict(ok=True,message='已提交订阅同步，当前线路保持不变')
+
+def sync_worker():
+    # Only start_sync invokes this process, with inherited locks. Never write
+    # the live config, signal a reload, start Mihomo or modify the firewall.
+    import subscriptions
+    message='订阅同步失败，请检查配置和网络'
+    try:
+        private(CACHE)
+        cfg=settings(False)
+        _,report,staged,used=subscriptions.collect(cfg,CACHE,True,prefetch=True)
+        if settings(False)!=cfg:
+            message='同步时配置已改变，请重新同步'
+        else:
+            commit(report,staged,used,prune=False)
+            count=sum(row['state']=='已下载' for row in report)
+            message=(f'已同步 {count}/{len(report)} 个订阅' if report else '没有启用的订阅')
+            if count<len(report):message+='，部分订阅失败，已有缓存保留'
+    except Exception:pass
+    atomic(RUN/'sync.json',json.dumps(dict(stamp=int(time.time()),message=message),ensure_ascii=False))
+
+def catalog(params):
+    import subscriptions
+    pools,_,_,_=subscriptions.collect(settings(False),CACHE,catalog=True)
+    state=json.loads(read(STATUS,'{}')) if busy() else {}
+    metrics=json.loads(read(RUN/'measurements.json','{}')) if state.get('running') else {}
+    page=subscriptions.page(pools,metrics,state.get('groups',[]),params)
+    independent=json.loads(read(RUN/'standalone-results.json','{}'))
+    errors=state.get('probe',{}).get('errors',{})
+    for node in page['nodes']:
+        if node['id'] in independent:node['independent']=independent[node['id']]
+        for role in ('pre','main','post'):
+            err=errors.get(runtime_name(role,node['id']))
+            if err:node.setdefault('paths',{}).setdefault(role,{}).update(error=err)
+    return page
+
+def prereq(cfg):
+    # Listener start errors need not make Mihomo exit. Check all expected ports.
+    result={}
+    for kind in ('tcp','udp'):
+        ports=set()
+        for suffix in ('','6'):
+            for row in read(Path('/proc/net/'+kind+suffix)).splitlines()[1:]:
+                cols=row.split()
+                if len(cols)>3 and (kind=='udp' or cols[3]=='0A'):
+                    ports.add(int(cols[1].split(':')[-1],16))
+        result[kind]=ports
+    tcp={17530,17534}
+    udp={17530}
+    for l in cfg['listeners']:
+        tcp.add(l['port'])
+        if l.get('udp'):udp.add(l['port'])
+    return (tcp,udp,result)
+
+def occupied(cfg):
+    tcp,udp,ports=prereq(cfg)
+    return (tcp & ports['tcp']) | (udp & ports['udp'])
+
+def listening(cfg):
+    tcp,udp,ports=prereq(cfg)
+    return tcp<=ports['tcp'] and udp<=ports['udp']
+
+class HealthWindow:
+    """Short history of successful, end-to-end health probes. Kept in RAM."""
+    def __init__(self):
+        self.samples=deque(maxlen=20)
+        self.fallback=None
+
+    def clear(self):
+        self.samples.clear()
+        self.fallback=None
+
+    def record(self,metrics,fallback):
+        # Do not mix sites. Rounding of individual phases is independent.
+        if self.fallback!=fallback:
+            self.clear()
+            self.fallback=fallback
+        t=metrics['ttfb_ms']
+        self.samples.append(t)
+        times=sorted(self.samples)
+        n=len(times)
+        median=round((times[(n-1)//2]+times[n//2])/2,1)
+        p95=times[(95*n-1)//100]
+        recent=list(self.samples)[-11:]
+        jitter=sum(abs(x-y) for x,y in zip(recent,recent[1:]))
+        metrics['jitter_ms']=round(jitter/(len(recent)-1),1) if n>1 else None
+        metrics['window']=dict(count=n,p50_ms=median,p95_ms=p95,
+            spread_ms=round(p95-median,1),fallback=fallback,wait_ms=metrics.get('wait_ms'))
+
+
+class Supervisor:
+    def __init__(self):
+        self.child=None
+        self.config=None
+        self.state=dict(running=False,healthy=False,guard=firewall.active(),core=VERSION)
+        self.last=None
+        self.window=HealthWindow()
+        self.dns_quality=dnsquality.Window()
+        self.dns_sample_epoch=self.dns_quality.epoch
+        self.jobs={}
+        self.messages=queue.Queue()
+        self.serial=0
+        self.token=secrets.token_hex(32)
+        self.next_update=self.next_health=self.next_paths=self.next_sample=self.next_media=self.next_boot=0
+        self.problem=''
+        self.media=''
+        self.delay={}
+        self.labels={}
+        self.capacity=None
+        self.switcher=None
+        self.next_region=0
+        self.measured={}
+        self.paths_at=0
+        self.main=main_config()
+        self.mode='lock'
+        self.fail=0
+        self.started=0
+        self.observer=telemetry.Observer()
+        self.exit_auto_key=None
+        self.exit_auto_generation=0
+        self.exit_wait_paths=False
+
+    def announce(self,detail=''):
+        if detail:self.state['message']=detail
+        self.state['running']=self.child is not None and self.child.poll() is None
+        self.state['guard']=firewall.active()
+        self.state['updated']=read(CACHE/'last')
+        save_state(self.state)
+
+    def job(self,name,fn,*args):
+        if name in self.jobs:return
+        serial=self.serial
+        self.jobs[name]=time.monotonic()
+        def call():
+            try:result=fn(*args);err=None
+            except Exception as exc:result=None;err=exc
+            self.messages.put((serial,name,result,err))
+        threading.Thread(target=call,daemon=True).start()
+
+    def terminate(self):
+        self.clear_auto_exit()
+        self.exit_wait_paths=False
+        self.serial+=1
+        self.jobs.clear()
+        if self.child is not None:
+            if self.child.poll() is None:
+                self.child.terminate()
+                try:self.child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.child.kill();self.child.wait()
+            self.child=None
+        PID.unlink(missing_ok=True)
+        (RUN/'measurements.json').unlink(missing_ok=True)
+        self.state.update(healthy=False,running=False,traffic={},groups=[],nodes=[],metrics={},total_nodes=0,alive_nodes=0,
+                          checks={},capacity={},probe={},bootstrap={},switching=[],regional={},dns_quality={})
+        self.capacity=None
+        self.switcher=None
+        self.next_region=0
+        self.measured={}
+        self.paths_at=0
+        self.delay={}
+        self.last=None
+        self.window.clear()
+        self.dns_quality.clear()
+        self.dns_quality.route_key=None
+        self.media=''
+        self.fail=0
+        self.next_health=self.next_paths=self.next_sample=self.next_media=self.next_boot=0
+
+    def lock(self):
+        firewall.apply(self.main,'lock')
+        self.mode='lock'
+        self.state['healthy']=False
+        self.clear_auto_exit()
+
+    def reload(self):
+        self.lock()
+        self.terminate()
+        self.config=None
+        self.problem=''
+        self.state['sources']=[]
+        self.main=main_config()
+        self.lock()
+        self.announce('正在校验节点与订阅')
+        if not verify():raise ConfigError('Mihomo 文件校验失败，请重新安装原始 IPK')
+        self.load(False)
+
+    def load(self,refresh):
+        cfg=settings()
+        self.main=cfg['main']
+        self.next_update=time.monotonic()+90
+        self.job('config',candidate,cfg,refresh,self.token)
+
+    def accepted(self,result):
+        config,report,staged,used,self.labels,manager=result
+        commit(report,staged,used)
+        self.state.update(sources=report,report_at=time.time())
+        self.problem='部分订阅下载失败，请检查订阅状态' if any('失败' in s['state'] for s in report) else ''
+        period=int(self.main.get('update_hours',12))*3600
+        if flag(self.main,'auto_update',True):
+            age=max([max(0,time.time()-f.stat().st_mtime) for f in used if f.exists()] or [0])
+            self.next_update=time.monotonic()+(300 if self.problem else max(10,period-age))
+            # Unchanged cached bytes still count as a successful refresh.
+            if staged and not self.problem:self.next_update=time.monotonic()+period
+        else:self.next_update=float('inf')
+        if config!=self.config or not self.child:
+            self.lock()
+            self.terminate()
+            self.config=config
+            self.capacity=manager
+            self.switcher=switching.Manager(self.main,config,self.labels)
+            self.launch()
+        else:self.announce('订阅核验完成，现有连接保留。'+self.problem)
+
+    def launch(self):
+        if occupied(self.config):raise ConfigError('入口或内部端口被占用，请检查 17530–17535 和 SOCKS5 端口')
+        f=RUN/'config.yaml'
+        atomic(f,json.dumps(self.config,ensure_ascii=False))
+        self.child=subprocess.Popen([CORE,'-d',RUN,'-f',f],stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        atomic(RUN/'core.log','')
+        threading.Thread(target=capture_log,args=(self.child.stdout,),daemon=True).start()
+        atomic(PID,str(self.child.pid))
+        self.started=time.monotonic()
+        self.state['diagnostic_run']=secrets.token_hex(8)
+        self.dns_quality.start(self.main,self.config)
+        self.dns_quality.settings['repeat_allowed']=bool(self.capacity is not None and not any(v['sessions'] for v in self.capacity.limits.values()))
+        self.state['dns_quality']=self.dns_quality.status()
+        dns=self.config.get('dns',{})
+        self.state['bootstrap']={'configured':[x.split('?')[0] for x in dns.get('default-nameserver',[])],
+                                 'node':[x.split('?')[0] for x in dns.get('proxy-server-nameserver',[])],
+                                 'message':'等待节点域名检查'}
+        self.announce('正在确认真实出口及 DNS 连通性')
+
+    def result(self,name,value,error):
+        import monitor
+        now=time.monotonic()
+        if name=='config':
+            if error:
+                if isinstance(error,SelectionError):
+                    self.lock()
+                    self.terminate()
+                    self.config=None
+                if hasattr(error,'sources'):self.state.update(sources=error.sources,report_at=time.time())
+                self.problem=str(error) if isinstance(error,ConfigError) else '读取订阅或校验配置失败'
+                self.next_update=now+120
+                self.announce(self.problem+('，保留上次配置' if self.child else ''))
+                return
+            with value[0]:
+                if isinstance(value[1],SelectionError):
+                    # Keep the old core stopped. Preserve the newly downloaded
+                    # roster so neither a restart nor the picker revives a lost pin.
+                    self.result('config',None,value[1])
+                    commit(*value[1].catalog_updates,prune=False)
+                else:self.accepted(value[1])
+        elif name=='bootstrap':
+            self.next_boot=now+60
+            self.state.setdefault('bootstrap',{}).update(value or dict(ok=False,message='引导 DNS 检测未完成'))
+        elif name=='health':
+            checks=getattr(error,'checks',{}) if error else (value or {}).get('checks',{})
+            if self.dns_quality.record(checks,self.dns_sample_epoch):
+                self.state['dns_quality']=self.dns_quality.status()
+            if error:
+                self.fail+=1
+                self.window.clear()
+                self.state['metrics']={'failures':self.fail}
+                self.next_health=now+8
+                if self.mode=='live':
+                    self.lock()
+                    self.job('close',monitor.api,self.token,'/connections','DELETE')
+                self.state['checks']=getattr(error,'checks',{})
+                if (self.fail==1 or self.fail%5==0) and not (self.capacity and self.capacity.quiet) and not (self.switcher and self.switcher.roles):
+                    self.start_probe()
+                detail=str(error) if isinstance(error,monitor.ProbeFailure) else '检测任务未完成'
+                self.announce('出口检测未通过，等待恢复。'+detail+'。'+self.problem)
+            else:
+                self.fail=0
+                self.state['checks']=value.pop('checks',{})
+                fallback=bool(self.state['checks'].get('https',{}).get('fallback'))
+                self.window.record(value,fallback)
+                value['failures']=0
+                self.state['metrics']=value
+                self.next_health=now+15
+                if self.mode!='live' or not firewall.intact(self.main,'live'):
+                    firewall.apply(self.main,'live')
+                    self.mode='live'
+                self.state.update(healthy=True)
+                self.announce(' · '.join(filter(None,['出口及 DNS 正常',self.media,self.problem])))
+        elif name=='exitip_auto':
+            self.finish_auto_exit(value,error)
+        elif name=='paths' and not error:
+            summary,self.delay=value
+            self.exit_wait_paths=False
+            self.measured=summary.pop('measurements')
+            self.paths_at=now
+            atomic(RUN/'measurements.json',json.dumps(self.measured))
+            self.state.update(summary)
+            if self.exit_auto_key is not None and self.exit_auto_key!=auto_exit_route(self.state):
+                self.clear_auto_exit()
+            if self.dns_quality.path_changed(summary.get('groups',[])):
+                self.state['dns_quality']=self.dns_quality.status()
+            if self.next_media>now and 'media' not in self.jobs:
+                selected=next((g.get('now') for g in summary['groups'] if g['name']=='MEDIA'),None)
+                if selected and self.delay.get(selected)==0 and self.media.startswith('Netflix 两个'):
+                    self.next_media=0
+        elif name=='switch':
+            if self.switcher:
+                if not error and value:
+                    try:self.switcher.finish(self.token,value,self.prefer,now)
+                    except Exception:self.state['switch_error']='自动切换请求未完成，将重试'
+                    else:self.state.pop('switch_error',None)
+                else:self.state['switch_error']='自动线路检测暂不可用'
+                self.state['switching']=self.switcher.status()
+        elif name=='test':
+            result=dict(value or {})
+            result.pop('results',None)
+            self.state['probe']=dict(result,running=False,error=bool(error))
+            self.next_paths=self.next_health=self.next_media=0
+        elif name=='media':
+            self.media='流媒体检测暂不可用' if error else value
+            self.next_media=now+1800
+            if self.state.get('healthy'):self.announce(' · '.join(filter(None,['出口及 DNS 正常',self.media,self.problem])))
+
+    def start_probe(self):
+        import monitor
+        if 'test' in self.jobs:return
+        if 'switch' in self.jobs:
+            self.state['probe']=dict(running=False,message='正在自动线路检测，请稍后重试');return
+        if self.capacity and self.capacity.quiet:
+            self.state['probe']=dict(running=False,message='线路繁忙，已暂停额外检测');return
+        workers=int(self.main.get('probe_workers') or 8)
+        if self.capacity:
+            caps=[v['sessions'] for v in self.capacity.limits.values() if v['sessions']]
+            if caps:workers=max(1,min(workers,min(caps)-self.capacity.reserve-1))
+        serial=self.serial
+        self.state['probe']=dict(running=True,done=0,total=len(self.config['proxies']),workers=workers)
+        def progress(value):
+            self.messages.put((serial,'probe-progress',value,None))
+        self.job('test',monitor.retest,self.token,self.config,workers,progress,lambda:self.serial!=serial or STOP.is_set(),int(self.main.get('probe_timeout') or 15)*1000)
+
+    def prefer(self,role,node):
+        import monitor
+        from urllib.parse import quote
+        monitor.api(self.token,'/proxies/'+quote(role,safe=''),'PUT' if node else 'DELETE',
+                    {'name':node} if node else None,timeout=1.5)
+        self.dns_quality.clear()
+        self.state['dns_quality']=self.dns_quality.status()
+        self.next_paths=0
+        self.next_health=0
+        self.exit_wait_paths=True
+        self.clear_auto_exit()
+
+    def clear_auto_exit(self):
+        # Drop results and in-flight generations immediately on loss or route change.
+        self.exit_auto_key=None
+        self.exit_auto_generation+=1
+        self.state.pop('exit_ip',None)
+
+    def auto_exit(self):
+        # One lookup for each observed healthy ordinary proxy path, shared by all UIs.
+        if not flag(self.main,'auto_exitip',True) or not self.state.get('running') or not self.state.get('healthy'):
+            if self.exit_auto_key is not None or 'exit_ip' in self.state:self.clear_auto_exit()
+            return
+        key=auto_exit_route(self.state)
+        if not key or self.exit_wait_paths or 'paths' in self.jobs or 'switch' in self.jobs:return
+        if self.exit_auto_key==key:return
+        if self.exit_auto_key is not None:self.clear_auto_exit()
+        if 'exitip_auto' in self.jobs:return
+        import exitip
+        self.exit_auto_key=key
+        self.exit_auto_generation+=1
+        generation=self.exit_auto_generation
+        info=dict(running=True,healthy=True)
+        self.state['exit_ip']=dict(pending=True,stamp=int(time.time()))
+        def query():return generation,key,exitip.lookup(True,info)
+        self.job('exitip_auto',query)
+
+    def finish_auto_exit(self,value,error):
+        if error:
+            if self.exit_auto_key is not None and self.exit_auto_key==auto_exit_route(self.state) and self.state.get('healthy'):
+                self.state['exit_ip']=dict(ok=False,message='自动出口检测未完成',stamp=int(time.time()))
+            return
+        if not value:return
+        generation,key,result=value
+        if generation!=self.exit_auto_generation or key!=self.exit_auto_key or key!=auto_exit_route(self.state) or not self.state.get('healthy'):
+            return
+        self.state['exit_ip']=dict(result,stamp=result.get('stamp',int(time.time())))
+
+    def tick(self):
+        import monitor
+        now=time.monotonic()
+        for cmd in ('reload','refresh','probe'):
+            f=RUN/cmd
+            if not f.exists():continue
+            f.unlink(missing_ok=True)
+            if cmd=='reload':
+                self.reload()
+            elif cmd=='refresh':
+                if 'config' not in self.jobs:self.load(True)
+            elif self.config:
+                self.start_probe()
+                self.next_health=self.next_media=0
+        while not self.messages.empty():
+            serial,name,result,error=self.messages.get_nowait()
+            if serial!=self.serial:
+                if name=='config' and result:result[0].close()
+                continue
+            if name=='probe-progress':
+                self.state['probe']=dict(result,running=True);continue
+            self.jobs.pop(name,None)
+            self.result(name,result,error)
+        if 'config' in self.jobs and now-self.jobs['config']>180:
+            raise ConfigError('更新超时，将重试')
+        if now>=self.next_update and 'config' not in self.jobs:
+            self.load(True)
+        if now<self.next_sample:return
+        self.next_sample=now+2
+        if not firewall.intact(self.main,self.mode):
+            self.lock()
+            self.next_health=0
+        if self.child is None:
+            self.state['traffic']={'forward':self.observer.sample(self.main)}
+            self.announce()
+            return
+        if self.child.poll() is not None:
+            raise ConfigError('内核进程退出，将在保护下重启')
+        if not listening(self.config):
+            if now-self.started>15:raise ConfigError('监听端口未全部就绪，请检查 TPROXY 和端口冲突')
+            return
+        timeout=int(self.main.get('test_timeout') or 6)
+        if now>=self.next_boot and 'bootstrap' not in self.jobs:
+            import ipaddress
+            import dnsdiag
+            host=''
+            for p in self.config['proxies']:
+                candidate=p.get('server','')
+                if not candidate:continue
+                try:ipaddress.ip_address(candidate)
+                except ValueError:host=candidate;break
+            ns=self.config.get('dns',{}).get('proxy-server-nameserver',[])
+            boot=self.config.get('dns',{}).get('default-nameserver',[])
+            if host and ns and boot:
+                self.job('bootstrap',dnsdiag.check_bootstrap,boot[0],ns[0],host)
+            else:
+                self.next_boot=now+60
+                self.state.setdefault('bootstrap',{}).update(message='当前节点为 IP 地址或无可检测域名')
+        if now>=self.next_health and 'health' not in self.jobs:
+            self.dns_sample_epoch=self.dns_quality.epoch
+            self.job('health',monitor.probe,self.main.get('test_url') or DEFAULT_TEST,
+                     self.main.get('dns_test_host') or 'example.org',timeout,self.main.get('test_fallback',''))
+        if now-self.jobs.get('health',now)>3*timeout+6:
+            raise ConfigError('连通检测超时')
+        if now>=self.next_paths:
+            self.next_paths=now+10
+            self.job('paths',monitor.paths,self.token,self.config,self.labels)
+        snap=None
+        try:
+            snap=monitor.api(self.token,'/connections',timeout=1.5)
+            self.state['traffic'],self.last=monitor.summarize(snap,self.config,self.last,self.child.pid)
+        except Exception:self.state['traffic']={}
+        self.state['traffic']['forward']=self.observer.sample(self.main)
+        if self.capacity:
+            try:
+                if snap is None:raise OSError()
+                self.state['capacity']=self.capacity.sample(snap,self.state.get('groups',[]),self.measured,
+                      now,self.prefer,self.state.get('healthy') and now-self.paths_at<25 and 'paths' not in self.jobs)
+                if self.next_paths==0:
+                    self.next_paths=now+10
+                    self.job('paths',monitor.paths,self.token,self.config,self.labels)
+            except Exception:self.state['capacity']=self.capacity.unavailable()
+        if now>=self.next_region:
+            self.next_region=now+15
+            try:self.state['regional']=regional.status(self.main,self.config,RUN)
+            except (OSError,ValueError):self.state['regional']=dict(message='区域规则状态暂不可用')
+        if self.switcher and not any(x in self.jobs for x in ('switch','test','config')):
+            cap=self.state.get('capacity',{}) if self.state.get('healthy') else {'unknown':True}
+            task=self.switcher.schedule(now,cap)
+            if task:
+                workers=int(self.main.get('probe_workers') or 8)
+                if self.capacity:
+                    caps=[v['sessions'] for v in self.capacity.limits.values() if v['sessions']]
+                    if caps:workers=max(1,min(workers,min(caps)-self.capacity.reserve-1))
+                    if self.capacity.quiet:workers=1
+                serial=self.serial
+                self.job('switch',self.switcher.run,self.token,task,workers,lambda:self.serial!=serial or STOP.is_set())
+                self.state['switching']=self.switcher.status()
+        if (flag(self.main,'stream') and flag(self.main,'stream_check') and now>=self.next_media
+                and self.state.get('healthy') and not (self.capacity and self.capacity.quiet)):
+            self.job('media',monitor.media_test,self.token,self.config,self.delay)
+        self.auto_exit()
+        self.announce()
+
+    def run(self):
+        signal.signal(signal.SIGTERM,lambda *_:STOP.set())
+        signal.signal(signal.SIGINT,lambda *_:STOP.set())
+        cleanup_orphan()
+        (RUN/'reload').touch()
+        try:
+            while not STOP.is_set():
+                try:self.tick()
+                except Exception as ex:
+                    try:self.lock()
+                    except Exception:pass
+                    self.terminate()
+                    msg=str(ex) if isinstance(ex,(ConfigError,RuntimeError)) else '服务异常 '+type(ex).__name__
+                    self.announce(msg)
+                    (RUN/'reload').touch()
+                    STOP.wait(10)
+                STOP.wait(0.4)
+        finally:
+            try:self.lock()
+            finally:self.terminate()
+            self.announce('服务退出，等待释放或重启')
+
+def auto_exit_route(info):
+    # MEDIA is independent of the ordinary health listener.
+    groups=[(g.get('name'),g.get('id'),g.get('now'),g.get('resource_id'))
+            for g in info.get('groups',[]) if g.get('name') in ('PRE','MAIN','POST')]
+    if not info.get('diagnostic_run') or not any(g[0]=='MAIN' for g in groups):return None
+    return (info['diagnostic_run'],tuple(groups))
+
+def diagnostic_route(info):
+    return (info.get('diagnostic_run'),info.get('running'),info.get('healthy'),
+            [(g.get('name'),g.get('id'),g.get('now'),g.get('resource_id')) for g in info.get('groups',[])])
+
+def action(cmd):
+    if cmd=='standalone_probe':
+        import standalone
+        return standalone.start(sys.modules[__name__])
+    if cmd=='logs':return dict(text=read(RUN/'core.log')[-64000:])
+    if cmd=='catalog':return catalog(json.loads(os.read(0,8192) or b'{}'))
+    if cmd=='sync':return start_sync()
+    if cmd=='dnscheck':
+        import dnsdiag
+        info=json.loads(read(STATUS,'{}'))
+        if not busy() or not info.get('running'):
+            return dict(ok=False,message='正式核心未运行，未发起出口 DNS 查询')
+        cfg=json.loads(read(RUN/'config.yaml','{}'))
+        dns=cfg.get('dns',{})
+        name='example.org'
+        result=dnsdiag.check('127.0.0.1:17530',name,2.5)
+        if result['ok']:
+            # Repeat only on explicit user request and when no session limit is known.
+            # A faster repeat is NOT proof of a cache hit.
+            capacity_state=info.get('capacity') or {}
+            quality=info.get('dns_quality') or {}
+            if (info.get('healthy') and quality.get('optimize') and quality.get('repeat_allowed')
+                    and not capacity_state.get('quiet') and not capacity_state.get('unknown')
+                    and not any(x.get('sessions') for x in capacity_state.get('items',[]))):
+                again=dnsdiag.check('127.0.0.1:17530',name,2.5)
+                result['repeat']={k:again[k] for k in ('ok','ms','message') if k in again}
+            result['resolver']=dnsdiag.observe_resolver(2.5)
+        # A concurrent restart or observed route change invalidates the result.
+        if not busy() or diagnostic_route(info)!=diagnostic_route(json.loads(read(STATUS,'{}'))):
+            return dict(ok=False,changed=True,message='检测期间线路已变化，请重测')
+        result.update(domain=name,upstreams=[x.split('?')[0] for x in dns.get('nameserver',[])],
+                      scope='本机核心 DNS 监听；可能命中缓存')
+        return result
+    if cmd in ('selfreport','stack','timing'):
+        import selfreport
+        before=json.loads(read(STATUS,'{}'))
+        check={'selfreport':selfreport.lookup,'stack':selfreport.stack,'timing':selfreport.timing}[cmd]
+        result=check(busy(),before)
+        if result.get('ok'):
+            if not busy() or diagnostic_route(before)!=diagnostic_route(json.loads(read(STATUS,'{}'))):
+                return dict(ok=False,changed=True,message='检测期间线路已变化，请重测')
+            result['run']=before.get('diagnostic_run')
+        return result
+    if cmd=='exitip':
+        import exitip
+        before=json.loads(read(STATUS,'{}'))
+        result=exitip.lookup(busy(),before)
+        if result.get('ok') and (not busy() or diagnostic_route(before)!=diagnostic_route(json.loads(read(STATUS,'{}')))):
+            return dict(ok=False,changed=True,message='检测期间线路已变化，请重测')
+        return result
+    if cmd=='status':
+        import protection
+        info=json.loads(read(STATUS,'{}'))
+        if not busy():
+            info=dict(guard=firewall.active(),running=False,healthy=False,
+                      message='服务未启动。请先配置主线路，再启用服务并保存应用。')
+            info['sources']=json.loads(read(CACHE/'summary','[]'))
+            for item in info['sources']:item['state']='上次记录'
+        info.update(protection.report(info,busy()))
+        info['sync']=sync_state()
+        import standalone
+        info['standalone']=standalone.state(sys.modules[__name__])
+        if info['sync']['stamp']>info.pop('report_at',0):
+            info['sources']=json.loads(read(CACHE/'summary','[]'))
+        for item in info.get('sources',[]):
+            item['quota']=quota.describe(item.get('quota') or {})
+        info['version']=APP_VERSION
+        info['core']=VERSION if CORE.is_file() else ''
+        info['updated']=read(CACHE/'last')
+        return info
+    if cmd=='install':
+        ok=verify()
+        return dict(ok=ok,message='内核 SHA-256 校验通过' if ok else '内核缺失或不匹配，请重装本插件')
+    if cmd in ('stop','restart'):
+        try:p=subprocess.run(['/etc/init.d/iproxy',cmd],capture_output=True,timeout=22)
+        except subprocess.TimeoutExpired:
+            return dict(ok=False,message='核心操作超时，请稍后核对运行和保护状态')
+        err=str(p.stderr or '')
+        for marker,reason in (
+            ('IPROXY_ROUTE_ERROR','策略路由清理未完成，请核对表 17531 和 ip-full'),
+            ('IPROXY_GUARD_ERROR','未能确认断网保护已生效，请检查 LAN 接口和 nftables'),
+            ('IPROXY_RELEASE_ERROR','未能释放 iProxy 规则，请检查防火墙状态'),
+            ('IPROXY_STOP_TIMEOUT','核心管理进程仍在退出，请稍后再试'),
+            ('Dump terminated','查询策略路由失败，请核对 ip-full 版本及路由表 17531')):
+            if marker in err:return dict(ok=False,message=reason)
+        ok=p.returncode==0
+        message='已提交启动请求'
+        if cmd=='stop':
+            def configured(key,default):
+                r=subprocess.run(['uci','-q','get','iproxy.main.'+key],capture_output=True,text=True,timeout=3)
+                return default if r.returncode else r.stdout.strip()=='1'
+            guard=configured('enabled',False) and configured('transparent',True) and configured('kill_switch',True)
+            if busy():return dict(ok=False,message='核心管理进程尚未退出，请稍后核对状态')
+            if firewall.active()!=guard:
+                return dict(ok=False,message='未确认断网保护已加载，请检查 LAN 接口' if guard else '断网保护尚未释放，请核对防火墙状态')
+            message='核心已停，断网保护保留，请在面板确认 LAN 绑定' if guard else '已停用核心'
+        return dict(ok=ok,message=message if ok else '系统服务命令失败，返回码 %d。请查看 logread -e iproxy'%p.returncode)
+    if cmd in ('refresh','probe','reload'):
+        if cmd!='reload' and not busy():return dict(ok=False,message='请先启用服务并保存应用')
+        (RUN/cmd).touch()
+        return dict(ok=True,message='已提交任务，结果会在面板自动刷新')
+    raise ValueError()
+
+def main(args):
+    os.umask(0o077)
+    private(RUN)
+    if args.startswith('rpc-'):
+        try:out=action(args[4:])
+        except Exception:out={'ok':False,'message':'操作失败，请检查服务与系统日志'}
+        print(json.dumps(out,ensure_ascii=False))
+    elif args=='standalone':
+        import standalone
+        standalone.run(sys.modules[__name__])
+    elif args=='prefetch':
+        signal.alarm(165)
+        sync_worker()
+    elif args=='arm':
+        if not busy():
+            firewall.apply(main_config(),'lock')
+    elif args=='release':
+        import protection
+        protection.cleanup(False)
+    elif args=='run':
+        private(CACHE)
+        with LOCK.open('a') as l:
+            fcntl.flock(l,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            Supervisor().run()
+    else:action(args)
+
+if __name__=='__main__':main(sys.argv[1])

@@ -1,0 +1,13 @@
+{
+  "luci-app-iproxy": {
+    "description": "Manage iProxy settings, private subscriptions and service",
+    "read": {
+      "uci": ["iproxy"],
+      "ubus": { "iproxy": ["status", "catalog", "logs"] }
+    },
+    "write": {
+      "uci": ["iproxy"],
+      "ubus": { "uci": ["commit", "revert"], "iproxy": ["exitip", "selfreport", "stack", "timing", "dnscheck", "sync", "refresh", "probe", "standalone_probe", "install", "restart", "stop"] }
+    }
+  }
+}

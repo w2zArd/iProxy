@@ -1,0 +1,1 @@
+PASS Node contract: LuCI URI, menu/view/modules, rpcd list, ACL, runtime RPC + UCI read/write/commit, timing values/main/fallback/zero/absent/stopped.
