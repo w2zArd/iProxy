@@ -8,7 +8,7 @@ html="""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>iProxy 2.2.3-r1 · 离线交互预览</title>
+<title>iProxy 2.2.4-r1 · 离线交互预览</title>
 <style>
 body{margin:0;padding:18px 12px 30px;background:#0a121b;font:14px/1.5 Arial,"Microsoft YaHei",sans-serif;color:#e5eef6}
 main{max-width:1000px;margin:0 auto}
@@ -21,9 +21,9 @@ main{max-width:1000px;margin:0 auto}
 @media(max-width:600px){body{padding:8px 5px}.demo-top{padding:8px}}
 </style></head>
 <body><main>
-<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.3-r1 正式版</div>
+<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.4-r1</div>
 <div class="demo-desc">数据均为模拟。将鼠标移到「公网出口」的提示上查看建议，点击「伪装检测」查看明细。请勿输入真实订阅或密码。</div></div>
-<div><button id="check" type="button">模拟 DNS 超时</button> <button id="fault" type="button">模拟核心退出</button> <button id="reset" type="button">重置示例</button></div></div>
+<div><button id="retry" type="button">模拟严格出口重试</button> <button id="check" type="button">模拟 DNS 超时</button> <button id="fault" type="button">模拟核心退出</button> <button id="reset" type="button">重置示例</button></div></div>
 <div class="demo-top" style="justify-content:flex-start"><label for="example">伪装检测示例</label>
 <select id="example"><option value="warning">系统与握手提示</option><option value="clean">六项一致</option><option value="partial">部分站点无响应</option><option value="split">多个公网出口</option><option value="empty">全部超时</option></select>
 <span class="demo-desc" id="exampleNote" role="status">切换示例后，请查看下方「公网出口」。</span></div>
@@ -54,7 +54,7 @@ const poll={
         update=null;schedulePreview();return true;
     }
 };
-const fetch=async url=>{
+let fetch=async url=>{
     if(url==='offline-ipquery')return {ok:true,json:async()=>({ip:geo.ip})};
     if(url==='offline')return {ok:true,json:async()=>({...geo})};
     throw new Error('演示仅提供离线样本');
@@ -86,14 +86,27 @@ function reroute(){
     const dnsKey=JSON.stringify([live,st.groups.map(g=>g.id),c.dns,c.dns_fallback,c.dns_optimize,c.dns_consistency,c.dns_quality_mode]);
     let samples=dnsPreviewKey===null?dnsDemoSamples:dnsPreviewKey===dnsKey?st.dns_quality.samples:[];
     if(live&&dnsPreviewKey!==null){const d=st.checks.dns;samples=[...samples,{stamp:st.checks.stamp,ms:d.ms,ok:d.ok,timeout:!d.ok}].slice(-40);}
-    st.dns_quality=live?dnsDemo(c,samples):{};dnsPreviewKey=dnsKey;
-    st.exit_ip=st.healthy&&c.auto_exitip!=='0'?{ok:true,geo:structuredClone(geo),stamp:Math.floor(Date.now()/1000),auto:true}:null;
+    st.dns_quality=live?dnsDemo(c,samples):{};
+    if(c.strict_exit==='1')st.strict_exit={enabled:true,blocked:true,approved:st.strict_exit?.approved,reason:'等待出口检测'};
+    else delete st.strict_exit;
+    if(st.healthy&&(st.strict_exit||c.auto_exitip!=='0'))completeExit();
+    else st.exit_ip=null;
+    if(dnsPreviewKey!==null&&dnsPreviewKey!==dnsKey){
+        st.apply_mode=live?'reload':'restart';
+        st.diagnostic_run=(parseInt(st.diagnostic_run,16)+1).toString(16).padStart(16,'0');
+    }
+    dnsPreviewKey=dnsKey;
     document.getElementById('check').textContent=failedDNS?'恢复 DNS':'模拟 DNS 超时';
     document.getElementById('check').disabled=!live;
+    if(document.getElementById('retry'))document.getElementById('retry').disabled=!st.healthy;
     document.getElementById('fault').textContent=stopped?'模拟核心恢复':'模拟核心退出';
 }
 function mocked(spec,args){
     const params={};(spec.params||[]).forEach((k,i)=>params[k]=args[i]);
+    if(spec.object==='iproxy'&&spec.method==='status'){
+        st.server_time=Math.floor(Date.now()/1000);
+        if(st.exit_ip?.demoRetry&&st.exit_ip.retry_at<=st.server_time)completeExit();
+    }
     let data=reply({params:['',spec.object,spec.method,params]}).result[1];
     if(spec.object==='uci'&&spec.method==='commit'){stopped=false;reroute();}
     if(spec.object==='iproxy'){
@@ -125,15 +138,48 @@ for name,source in [('theme','iproxy/theme.js'),('config','iproxy/configuration.
         marker='function clientHints(){'
         if body.count(marker)!=1:
             raise ValueError('Check preview client fixture against privacy.js')
-        body=body.replace(marker,marker+"return {os:'macOS',zone:'Asia/Tokyo'};")
+        body=body.replace(marker,marker+"return {os:'macOS',zone:'America/New_York'};")
     body=body.replace('https://api.ipquery.io/?format=json','offline-ipquery')
     body=body.replace('link.href=s[1];',"link.title='仅模拟查询 · 离线模式';")
     if name=='demo':
         body=body.replace("link.href='https://ip.skk.moe/';","link.textContent='仅模拟查询 · 离线模式';")
-        body=body.replace('连接就绪后经代理出口自动查询 IP.SB（可关闭）；手动检测另查询浏览器 IP 及 DNS。结果仅代表本次请求。','预览不联网，IP 和归属地均为示例。')
-        body=body.replace('手动检测会访问 IPQuery、incolumitas 和 tls.peet.ws。浏览器按本机分流访问 IPQuery，查询站可见请求来源。','离线示例模拟东京的 macOS 浏览器和 Linux 出口。正式插件需要手动发起检测。')
+        body=body.replace('路由器经代理查询 IP.SB 和 IPinfo.io（可在设置中关闭归属地查询）。点击「检测 IP / DNS」后，本页还会在换线并放行后重测浏览器 IP（IP.SB）和出口 DNS（含 Akamai 观测）。伪装检测需单独发起。','预览不联网。点击「模拟严格出口重试」后可手动检测，再核对示例 IP 并确认放行。')
+        body=body.replace('手动检测会访问 IPQuery、incolumitas 和 tls.peet.ws。浏览器按本机分流访问 IPQuery，查询站可见请求来源。','离线示例模拟纽约的 macOS 浏览器和 Linux 出口。正式插件需要手动发起检测。')
         body=body.replace('以下链接由当前浏览器打开，可能走不同线路。','预览中已停用以下外部链接。')
-        body=body.replace("var browser=fetch('https://api.ip.sb/geoip',","var browser=fetch('offline',")
+        body=body.replace("https://api.ip.sb/geoip","offline")
+        body=body[:body.index('function mapLayer(')]+"""
+// Original schematic. No map tiles, external links or remote requests.
+function mapLayer(){
+    const map=svg('svg',{viewBox:'0 0 480 236',preserveAspectRatio:'xMidYMid slice',class:'ip-map-frame',role:'img','aria-label':'纽约 · 布鲁克林离线位置示意图'});
+    const path=(d,fill,extra)=>svg('path',{d,fill,...extra});
+    const land=(d,n)=>map.append(path(d,'url(#blocks'+n+')',{stroke:'#b9d7d1','stroke-width':1.8}));
+    const patterns=[-24,28,-11].map((angle,i)=>svg('pattern',{id:'blocks'+i,width:32,height:21,patternUnits:'userSpaceOnUse',patternTransform:'rotate('+angle+')'},
+        svg('rect',{width:32,height:21,fill:'#edf0ef'}),
+        path('M0 0H32M0 11H32M0 0V21M12 0V21M22 0V21','none',{stroke:'#fff','stroke-width':1.6}),
+        path('M0 0H32M0 0V21','none',{stroke:'#d2dcdf','stroke-width':1.3})));
+    map.append(svg('defs',{},patterns),svg('rect',{width:480,height:236,fill:'#9ddcea'}));
+    land('M-5 -5H215L143 84L142 97L134 108L127 113L123 137L102 152L71 148L62 174L21 193L-5 183Z',0);
+    land('M235 -6L259 -6L235 24L206 65L199 78L178 96L169 90L172 71Z',1);
+    land('M282 -6H490V167L461 150L416 161L417 181L399 196L378 194L365 170L342 177L332 153L311 158L295 176L303 212L277 232L244 225L221 215L197 189L184 154L172 132L186 111L212 87L226 67L257 41Z',2);
+    land('M35 243L55 200L120 161L148 158L161 198L144 243Z',2);
+    land('M349 231Q419 205 490 181L493 198L360 243L313 242Z',2);
+    [
+      'M203 49L225 18L233 23L208 55Z','M305 57L328 41L342 51L322 71L314 75Z',
+      'M196 157L211 140L224 153L210 174Z','M58 198L92 190L87 203L61 219Z',
+      'M410 42L480 10V36L419 68Z','M277 180L291 164L296 181L287 192Z',
+      'M344 141L363 151L350 163L336 153Z','M62 106L89 98L102 110L77 117Z'
+    ].forEach(d=>map.append(path(d,'#a9dabc')));
+    const roads='M-5 128C75 90 89 110 128 97S173 64 234 57S351 101 485 45M-10 189L61 141Q79 115 100 147L156 186L199 184Q223 171 281 161T360 97L415 74L495 85M-5 71L53 94Q82 105 107 67L162 48L200 26M154 240Q93 183 136 164L138 118L174 81L238 -6M365 -5L348 44L365 78L457 153M178 94L204 122L222 149L248 220M283 -6L254 52L259 99Q241 138 209 166L187 205M210 107L248 104L331 93L393 135L439 130L485 151M281 115L284 40L263 16M318 11L446 53';
+    for(const [stroke,width] of [['#fff',5],['#a7b9d2',3.2],['#d7deed',1.3]])map.append(path(roads,'none',{stroke,'stroke-width':width,'stroke-linejoin':'round'}));
+    const label=(x,y,text,size=12,c='#485c73',weight=500)=>map.append(svg('text',{x,y,fill:c,'text-anchor':'middle','font-size':size,'font-weight':weight,'paint-order':'stroke',stroke:'#fff','stroke-width':3},text));
+    label(151,84,'纽约',17,'#26384e',650);label(151,103,'New York',18,'#26384e',700);
+    label(319,121,'布鲁克林',14);label(363,48,'Queens',14);label(66,137,'Jersey City');
+    label(113,212,'Staten Island');label(365,213,'Jamaica Bay',11,'#337794');
+    map.append(svg('circle',{cx:240,cy:118,r:11,fill:'#1770dd',opacity:.2}),svg('circle',{cx:240,cy:118,r:6,fill:'#176bce',stroke:'#fff','stroke-width':2.5}));
+    const google=span('ip-map-google','在 Google 地图中打开',icon('go'));google.style.left='10px';google.title='离线预览已停用外部链接';
+    return box('ip-map-layer',map,google,span('ip-map-credit','离线示意图 · 非实测位置'));
+}
+"""+body[body.index('function geoCards('):]
     html+='const '+name+'=(()=>{\n'+body+'\n})();\n'
 html+="""
 (async()=>{
@@ -141,6 +187,12 @@ html+="""
     const mount=document.getElementById('mount');
     mount.append(demo.render(await demo.load()));
     if(typeof location!=='undefined'&&new URLSearchParams(location.search).has('iproxy-mini'))return;
+    document.getElementById('retry').onclick=()=>{
+        if(!st.healthy)return;
+        st.strict_exit={enabled:true,blocked:true,approved:'198.51.100.80',reason:'模拟出口检测超时，保持锁定'};
+        st.exit_ip={ok:false,demoRetry:true,check_id:String(++exitSequence),retry_at:Math.floor(Date.now()/1000)+60,failures:1,message:'等待重试，可立即手动检测'};
+        lastUpdate?.();
+    };
     document.getElementById('check').onclick=()=>{failedDNS=!failedDNS;reroute();lastUpdate?.();};
     document.getElementById('fault').onclick=()=>{stopped=!stopped;reroute();lastUpdate?.();};
     document.getElementById('reset').onclick=()=>location.reload();

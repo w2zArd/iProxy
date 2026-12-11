@@ -9,7 +9,7 @@
 
 /* iProxy. Independent monitors use the ordinary authenticated LuCI view and RPC session. */
 var api={};
-['status','interfaces','sync','refresh','install','probe','restart','stop','exitip','exitconfirm','selfreport','stack','timing','dnscheck','catalog','logs','standalone_probe'].forEach(function(k){
+['status','interfaces','sync','refresh','install','probe','reload','restart','stop','exitip','exitconfirm','selfreport','stack','timing','dnscheck','catalog','logs','standalone_probe'].forEach(function(k){
     api[k]=rpc.declare({object:'iproxy',method:k,params:k==='catalog'?['offset','limit']:k==='exitconfirm'?['challenge']:[],reject:true});
 });
 var roles={pre:'前置',main:'主线路',post:'后置落地'};
@@ -237,7 +237,7 @@ function startSamples(app){
     stopSamples(app);
     var external=externalWindows(app),owner=external.find(function(m){try{return !m.external.document.hidden;}catch(_){return false;}})||external[0];
     app.sampleFn=function(){
-        if(!app.root.isConnected){if(app.attached){stopSamples(app);disposeMinis(app);app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}return;}
+        if(!app.root.isConnected){if(app.attached){clearDetails(app);stopSamples(app);disposeMinis(app);app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}return;}
         app.attached=true;
         sweepPopups(app);
         var closed=Object.values(app.minis||{}).filter(function(m){return m.external?.closed;});
@@ -489,10 +489,10 @@ function paintMinis(app){
             var summary=box('ip-mini-dns-summary',cells(dnsCells),dnsTrend(q.samples,m.body.querySelector('.ip-dns-trend'),true));
             if(kind==='dns'){patchDisplay(m.body,summary,box('ip-mini-caption','健康探测 · '+(q.count||0)+' 次'));return;}
             var geo=app.ips?.[1]?.geo,lat=st.request_latency||{};
-            patchDisplay(m.body,box('ip-mini-address'+(st.strict_exit?.blocked?' ip-bad':''),geo?.ip?(app.hidden?'IP 已隐藏':geo.ip):app.ips?.[1]?.message||'出口 IP 未检测'),box('ip-mini-place',st.strict_exit?.blocked?'严格出口锁定 · '+st.strict_exit.reason:geo?locationName(geo):st.healthy?'出口正常':'出口未就绪'),
+            patchDisplay(m.body,box('ip-mini-address'+(st.strict_exit?.blocked?' ip-bad':''),geo?.ip?(app.hidden?'IP 已隐藏':geo.ip):app.ips?.[1]?.message||'出口 IP 未检测'),box('ip-mini-place',st.strict_exit?.blocked?'严格出口锁定 · '+strictReason(app):geo?(app.hidden?'位置已隐藏':locationName(geo)):st.healthy?'出口正常':'出口未就绪'),
                 cells([['线路总延迟（TTFB）',dnsMs(lat.ttfb_ms)],['HTTPS 204',dnsMs(lat.https_ms)]]),
                 box('ip-mini-caption',lat.stamp?'最近成功探测 '+dateTime(lat.stamp,true):'等待完整链路探测'),' ',box('ip-mini-caption','已连接 ',clockNode(app,'connected')),
-                st.exit_ip?.retry_at?box('ip-mini-caption ip-warn',clockNode(app,'retry')):null,
+                app.ips?.[1]?.retry_at?box('ip-mini-caption ip-warn',clockNode(app,'retry')):null,
                 cells(trafficSeries.map(function(s){return [s.label,amount(p[s.key],true).join(' ')];})),miniTrend(a,trafficSeries,m.body.querySelector('.ip-mini-trend')),
                 cells(connectionSeries.map(function(s){return [s.label,number(p[s.key])];}).concat([['核心线程',number(t.threads)]])),
                 miniTrend(a,connectionSeries,m.body.querySelector('.ip-mini-conn-trend'),'ip-mini-trend ip-mini-conn-trend'),box('ip-mini-section','DNS 质量'),summary);return;
@@ -509,11 +509,11 @@ function paintMinis(app){
             textValue(m.short,'出口'+status+' · 一致性 '+score);
             textValue(m.stamp,status);
             patchDisplay(m.body,
-                box('ip-mini-address'+(st.strict_exit?.blocked?' ip-bad':''),geo?.ip?(app.hidden?'IP 已隐藏':geo.ip):app.testing?'正在检测…':'出口 IP 未检测'),
-                box('ip-mini-place',st.strict_exit?.blocked?'严格出口锁定 · '+st.strict_exit.reason:geo?locationName(geo):app.ips?.[1]?.message||'等待公网出口检测'),
+                box('ip-mini-address'+(st.strict_exit?.blocked?' ip-bad':''),geo?.ip?(app.hidden?'IP 已隐藏':geo.ip):app.ips?.[1]?.pending?'正在检测…':'出口 IP 未检测'),
+                box('ip-mini-place',st.strict_exit?.blocked?'严格出口锁定 · '+strictReason(app):geo?(app.hidden?'位置已隐藏':locationName(geo)):app.ips?.[1]?.message||'等待公网出口检测'),
                 box('ip-mini-pair',test('https','HTTPS'),test('dns','DNS')),
                 box('ip-mini-pair',span('','线路总延迟 '+dnsMs(st.request_latency?.ttfb_ms)),span('ip-muted',st.request_latency?.stamp?dateTime(st.request_latency.stamp,true):'等待探测')),box('ip-mini-caption','已连接 ',clockNode(app,'connected')),
-                st.exit_ip?.retry_at?box('ip-mini-caption ip-warn',clockNode(app,'retry')):null,
+                app.ips?.[1]?.retry_at?box('ip-mini-caption ip-warn',clockNode(app,'retry')):null,
                 box('ip-mini-pair',span('','一致性 '+score),span('','覆盖 '+cover)),
                 box('ip-mini-pair ip-mini-dnsquality',span('','DNS P50 '+dnsMs(st.dns_quality?.p50_ms)),span('','失败率 '+dnsPct(st.dns_quality?.failure_pct))));
             return;
@@ -612,11 +612,12 @@ function locationName(geo){
     return Array.from(new Set([country,geo.region,geo.city].filter(Boolean))).join(' · ')||'地区未知';
 }
 function canReview(app){
-    return !app.readonly&&!app.statusUnknown&&app.st.running===true&&app.st.healthy===true;
+    return !app.readonly&&!app.statusUnknown&&app.st.running===true&&app.st.healthy===true&&!app.st.strict_exit?.blocked;
 }
 function reviewStatus(app){
     if(app.readonly)return '需要管理权限才能发起检测';
     if(app.statusUnknown)return '状态未知，已清除旧结果';
+    if(app.st.strict_exit?.blocked)return '等待严格出口放行';
     if(!canReview(app))return '等待核心及链路就绪';
     if(app.privacyTask)return '正在核对本次出口…';
     return app.privacyNote||'检查出口、网络栈与握手时延';
@@ -739,7 +740,7 @@ async function review(app){
             var data=await api[key]().catch(function(){return {ok:false};});
             if(job!==app.privacyTask)return;
             if(data?.changed||(data?.ok&&data.run!==app.st.diagnostic_run)){
-                discardReview(app,'检测时线路已变化，请重测');return;
+                discardReview(app,'线路变化，已取消本次伪装检测');return;
             }
             inputs[key==='selfreport'?'report':key]=data;
         }
@@ -802,14 +803,24 @@ function dnsQualityCard(app){
         box('ip-muted','不修改 DNS 时间或网络路径，不依据时延预测代理识别。统计范围不含节点引导、直连设备及应用自带 DNS。'));
 }
 
+// Only the supervisor publishes proxy results. A previous failure (even in the
+// same second) must not finish a newly queued request or bring back its countdown.
+function strictReason(app){
+    return app.ips[1]?.pending&&app.st.strict_exit?.blocked?'路由器正在核对出口，受管设备保持锁定':app.st.strict_exit?.reason||'严格出口检查';
+}
 function applyAutoExit(app,st){
-    var x=st.exit_ip, current=app.ips?.[1],key=JSON.stringify([x||null,st.strict_exit||null]);
-    if(app.autoExitKey===key||app.testing)return false;
+    var x=st.exit_ip,strict=st.strict_exit,job=app.exitWait;
+    if(x?.check_id&&x.check_id===app.obsoleteCheck)x=null;
+    if(job?.accepted&&x?.check_id&&!x.pending&&x.check_id!==job.previous)app.exitWait=null;
+    var key=JSON.stringify([x,strict,!!app.exitWait,st.healthy,st.running]);
+    if(app.autoExitKey===key)return false;
     app.autoExitKey=key;
-    if(!st.healthy||!x){if(app.autoExitShown&&(!current||current.auto))app.ips[1]={message:'等待公网出口检测'};app.autoExitShown=false;return true;}
-    if(!st.strict_exit?.enabled&&current?.geo&&!current.auto&&current.stamp>=(x.stamp||0))return false;
-    app.ips[1]=x.ok&&x.geo?.ip?Object.assign({},x,{auto:true}):{auto:true,stamp:x.stamp,retry_at:x.retry_at,failures:x.failures,retry_seconds:x.retry_seconds,pending:x.pending,message:x.pending?'正在自动检测公网出口…':x.message||'自动出口检测失败'};
-    app.autoExitShown=true;return true;
+    if(app.exitWait||x?.pending)app.ips[1]={pending:true,message:'路由器正在检测代理出口…'};
+    else if(!st.running||!st.healthy&&!strict?.enabled)app.ips[1]={message:'链路未就绪，未发起查询'};
+    else if(strict?.blocked&&x?.ok&&!strict.current)app.ips[1]={message:'等待当前线路出口确认'};
+    else if(!x)app.ips[1]={message:strict?.enabled||flag(app.cfg?.main||{},'auto_exitip',true)?'等待公网出口检测':'自动检测已关闭'};
+    else app.ips[1]=x.ok&&x.geo?.ip?x:Object.assign({},x,{message:x.message||'未能获取出口地址'});
+    return true;
 }
 // Display clocks are independent of network polling and use a monotonic local
 // elapsed interval anchored to the last successful server timestamp.
@@ -830,7 +841,7 @@ function retryLabel(info,now){
 function clockText(app,kind){
     var st=app.st||{},now=clockNow(app);
     if(app.statusUnknown)return kind==='retry'?'等待状态恢复':'—';
-    if(kind==='retry')return retryLabel(st.exit_ip,now);
+    if(kind==='retry')return retryLabel(app.ips?.[1],now);
     var start=kind==='core'?st.core_started_at:st.connected_at;
     if(!st.running||(kind!=='core'&&(!st.healthy||st.strict_exit?.blocked))||!Number.isFinite(start)||start<=0)return '—';
     return durationLabel(now-start);
@@ -845,31 +856,97 @@ function startClock(app){
     stopClock(app);updateClocks(app);
     app.clockTimer=window.setInterval(function(){if(!app.root.isConnected){if(app.attached)stopClock(app);return;}updateClocks(app);},1000);
 }
+// Map consent lives in this page and is scoped to one route, address and point.
+function mapLayer(app,info,point){
+    if(!app.mapConsent){
+        var load=button('加载地图','pin',function(){
+            app.mapConsent={route:app.signature,info:info};
+            paintIPs(app);
+        },'ip-primary');
+        return box('ip-map-layer ip-map-start',load,span('ip-muted','点击后浏览器将向 OpenStreetMap 发送坐标，地图服务可见请求来源。'));
+    }
+    var lat=info.lat,lon=info.lon,dx=0.11/Math.max(0.25,Math.cos(lat*Math.PI/180));
+    var bounds=[Math.max(-180,lon-dx),Math.max(-85.0511,lat-0.065),Math.min(180,lon+dx),Math.min(85.0511,lat+0.065)];
+    var frame=el('iframe','ip-map-frame');
+    frame.setAttribute('title','OpenStreetMap 代理出口大致位置');
+    frame.setAttribute('referrerpolicy','no-referrer');
+    frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-popups');
+    frame.setAttribute('src','https://www.openstreetmap.org/export/embed.html?bbox='+bounds.map(function(n){return n.toFixed(5);}).join('%2C')+'&layer=mapnik&marker='+point);
+    function external(cls,url,label){
+        var a=el('a',cls,label);
+        a.setAttribute('href',url);a.setAttribute('target','_blank');a.setAttribute('rel','noopener noreferrer');a.setAttribute('referrerpolicy','no-referrer');
+        return a;
+    }
+    var google=external('ip-map-google','https://www.google.com/maps/search/?api=1&query='+point,'在 Google 地图中打开');
+    google.append(icon('go'));
+    return box('ip-map-layer',frame,google,external('ip-map-credit','https://www.openstreetmap.org/copyright','© OpenStreetMap 贡献者'));
+}
+function geoCards(app){
+    var st=app.st,info=st.ipinfo,x=st.exit_ip,consent=app.mapConsent,strict=st.strict_exit;
+    function note(msg){
+        app.mapConsent=null;
+        return box('ip-address ip-geo-note',box('ip-key',icon('pin'),'IPinfo.io'),span('ip-muted',msg));
+    }
+    if(app.hidden)return note('归属地和地图已隐藏');
+    if(!flag(app.cfg.main,'ipinfo_enabled',true)||info?.disabled)return note('归属地查询已关闭');
+    if(app.statusUnknown||!st.running)return note('等待代理核心就绪');
+    var ready=st.healthy&&!strict?.blocked,ip=app.ips[1]?.geo?.ip;
+    // A fresh, approved strict address may stay visible during its periodic
+    // refresh. Never create a new frame from a pending or mismatched result.
+    if(ready&&consent&&consent.route===app.signature&&x?.pending&&strict?.current===consent.info.ip&&strict.approved===strict.current&&(!info?.ip||info.ip===strict.current)){
+        info=consent.info;
+    }else{
+        if(!x?.ok||!ip||ip!==x.geo?.ip)return note('等待代理出口检测');
+        if(!info||info.pending)return note('正在查询代理出口归属地…');
+        if(!info.ok)return note(info.message||'暂无归属地信息，不影响联网');
+        if(info.ip!==ip)return note('查询地址与代理出口不一致，已隐藏归属地');
+    }
+    if(!ready||consent&&(consent.route!==app.signature||['ip','lat','lon'].some(function(k){return info[k]!==consent.info[k];})))app.mapConsent=null;
+    var where=locationName({country_code:info.country,country:info.country,region:info.region,city:info.city});
+    function field(name,v){return box('ip-info-field',span('ip-muted',name),span('',v||'—'));}
+    var card=box('ip-address ip-info-card',
+        box('ip-row',box('ip-key',icon('globe'),'IPinfo.io · 代理出口'),info.stamp?span('ip-muted',dateTime(info.stamp,true)):null),
+        box('ip-info-place',where),field('组织 / ASN',info.org),field('主机名',info.hostname),
+        field('邮编',info.postal),field('时区',info.timezone),box('ip-muted','位置由 IP 地址估算，无法定位到具体设备。'));
+    var lat=info.lat,lon=info.lon,map;
+    if(!ready)map=box('ip-address ip-map-empty',icon('pin'),'出口放行后可加载地图');
+    else if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>85.0511||Math.abs(lon)>180)
+        map=box('ip-address ip-map-empty',icon('pin'),'暂无可用地图坐标');
+    else{
+        var point=lat.toFixed(4)+'%2C'+lon.toFixed(4);
+        var label=Math.abs(lat).toFixed(4)+(lat<0?' S':' N')+', '+Math.abs(lon).toFixed(4)+(lon<0?' W':' E');
+        map=box('ip-geo-map',mapLayer(app,info,point),box('ip-coordinates',label));
+    }
+    return box('ip-geo-row',card,map);
+}
 function paintIPs(app){
     var slot=app.ipPanel;
     function tile(i,label,sym){
         var p=app.ips[i]||{},g=p.geo;
         var provider=g&&(g.isp||g.asn_organization||g.organization||'运营商未知');
-        var detail=app.testing?'正在检测…':p.message||'未检测';
-        var strict=i?app.st.strict_exit:null,changed=!!(strict?.blocked&&strict?.current&&strict?.current!==strict?.approved);
+        var detail=p.message||'未检测';
+        var strict=i&&!app.statusUnknown?app.st.strict_exit:null,changed=!!(strict?.blocked&&strict?.current&&strict?.current!==strict?.approved);
         var compare=changed?('上次已确认：'+(app.hidden?'已隐藏':strict.approved||'未确认')+'\n本次检测：'+(app.hidden?'已隐藏':strict.current)+'\n检测时间：'+dateTime(strict.stamp)+'\n'+strict.reason):'';
         var address=g?box('ip-addr '+(g.ip.includes(':')?'ip-v6 ':'')+(changed?'ip-bad':i?'ip-green':''),app.hidden?'•••• ••••':g.ip):null;
         if(address&&compare){address.title=compare;address.setAttribute('tabindex','0');address.setAttribute('aria-label',compare);}
-        var approve=changed&&strict.challenge&&g?.ip===strict.current&&!app.readonly?button('确认本次放行','check',async function(){try{var result=await api.exitconfirm(strict.challenge);say(app.toast,result.message,result.ok?'ip-hint':'ip-bad');refresh(app);}catch(_){say(app.toast,'确认失败，请重新检测','ip-bad');}},'ip-btn'):null;
+        var approve=changed&&strict.challenge&&g?.ip===strict.current&&!app.readonly?button('确认本次放行','check',function(){confirmExit(app,strict.challenge);}):null;
+        if(approve)approve.disabled=app.confirming===strict.challenge;
         var v=box('ip-address',
             box('ip-row',box('ip-key',icon(sym),label),p.stamp?span('ip-muted',icon('clock'),' '+dateTime(p.stamp,true)+(p.auto?' · 自动':'') ):null),
             g?box('ip-row',address,approve):box('ip-label '+(p.message?'ip-warn':'ip-muted'),detail),
-            strict?.enabled?box('ip-label '+(strict.blocked?'ip-bad':'ip-green'),strict.reason||'严格出口检查'):null,
-            g?box('ip-place',span('ip-pill',g.ip.includes(':')?'IPv6':'IPv4'),locationName(g)):null,
-            g?box('ip-muted',g.asn?'AS'+String(g.asn).replace(/^AS/i,'')+' · ':'',provider):
+            strict?.enabled?box('ip-label '+(strict.blocked?'ip-bad':'ip-green'),strictReason(app)):null,
+            g&&!app.hidden?box('ip-place',span('ip-pill',g.ip.includes(':')?'IPv6':'IPv4'),locationName(g)):null,
+            g&&app.hidden?box('ip-muted','位置与运营商已隐藏'):g?box('ip-muted',g.asn?'AS'+String(g.asn).replace(/^AS/i,'')+' · ':'',provider):
                 box('ip-muted',i?'经当前主线路和已启用的落地出口':'遵循本设备实际分流，可能经过代理'),
-            i&&!g&&app.st.exit_ip?.retry_at?box('ip-exit-retry ip-warn',clockNode(app,'retry')):null);
+            i&&!g&&p.retry_at?box('ip-exit-retry ip-warn',clockNode(app,'retry')):null);
         return v;
     }
-    var dns=app.dnsResult||{},boot=app.st.bootstrap||{},observed=dns.resolver||{};
+    var basic=!app.statusUnknown&&app.st.running&&app.st.checks?.dns;
+    var dns=app.dnsResult||(basic?Object.assign({stamp:app.st.checks.stamp,basic:true},basic):{}),boot=app.st.bootstrap||{},observed=dns.resolver||{};
     var dnsTile=box('ip-address ip-exit-dns',box('ip-row',box('ip-key',icon('dns'),'出口 DNS 检测'),dns.stamp?span('ip-muted',dateTime(dns.stamp,true)):null),
-        box('ip-row',span('ip-pill '+(dns.ok===true?'ip-green':dns.ok===false?'ip-bad':''),app.testing?'正在检测…':dns.ok===true?'DNS 正常':dns.ok===false?'检测失败':'未检测'),Number.isFinite(dns.ms)?span('ip-muted',dns.ms+' ms'):null),
-        box('ip-label',dns.message||'点击检测 IP / DNS 发起查询'),dns.domain?box('ip-muted','测试域名：'+dns.domain):null,
+        box('ip-row',span('ip-pill '+(dns.ok===true?'ip-green':dns.ok===false?'ip-bad':''),dns.pending?'正在检测…':dns.ok===true?'DNS 正常':dns.ok===false?'检测失败':'未检测'),Number.isFinite(dns.ms)?span('ip-muted',dns.ms+' ms'):null),
+        !app.statusUnknown&&app.st.dns_transport_note?box('ip-label ip-warn',app.st.dns_transport_note):null,
+        box('ip-label',(dns.basic?'健康探测 · ':'')+(dns.message||'点击检测 IP / DNS 发起查询')),dns.domain?box('ip-muted','测试域名：'+dns.domain):null,
         Array.isArray(dns.answers)&&dns.answers.length?box('ip-muted','返回 A 记录：'+(app.hidden?'已隐藏':dns.answers.join('、'))):null,
         box('ip-muted','配置的出口解析器：'+(dns.upstreams||[app.cfg.main.dns||'https://1.1.1.1/dns-query']).join(' · ')),
         box('ip-key','递归解析器 · Akamai 外部观测'),
@@ -878,45 +955,108 @@ function paintIPs(app){
     var bootTile=box('ip-address',box('ip-key',icon('dns'),'节点引导 DNS'),box('ip-row',span('ip-pill '+(boot.ok===true?'ip-green':boot.ok===false?'ip-bad':''),boot.ok===true?'首选节点 DNS 通过':boot.ok===false?'首选节点 DNS 失败':'未测'),Number.isFinite(boot.ms)?span('ip-muted',boot.ms+' ms'):null),box('ip-label',boot.message||'正式核心启动后检测'),box('ip-muted','引导：'+(boot.configured||['自动']).join(' · ')),box('ip-muted','节点：'+(boot.node||['继承引导']).join(' · ')),
         boot.initial_result?box('ip-muted','首选引导：'+boot.initial_result.message+' · '+boot.initial_result.ms+' ms'):null,
         boot.node_result?box('ip-muted','首选节点：'+boot.node_result.message+' · '+boot.node_result.ms+' ms'):null);
-    var test=button(app.testing?'检测中':'检测 IP / DNS','refresh',function(){lookup(app);});
-    test.disabled=app.testing;
+    var test=button(app.exitWait?'检测中':'检测 IP / DNS','refresh',function(){lookup(app);});
+    test.disabled=!!app.exitWait||!!app.statusUnknown;
     var eye=button(app.hidden?'显示 IP':'隐藏 IP',app.hidden?'eye':'hide',function(){toggleHidden(app);},'ip-plain',true);
     var link=el('a','ip-link','ip.skk.moe ',icon('go'));
     link.href='https://ip.skk.moe/';link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';
     patchDisplay(slot,box('ip-blocktitle',title('globe','公网出口'),box('ip-tools',eye,test,miniLaunch(app,'exit'))),
-        box('ip-ipgrid',tile(0,'浏览器当前出口','device'),tile(1,'代理最终出口','pin'),dnsTile,bootTile),
+        box('ip-ipgrid',tile(0,'浏览器当前出口','device'),tile(1,'代理最终出口','pin'),geoCards(app),dnsTile,bootTile),
         dnsQualityCard(app),privacyCard(app),
-        box('ip-ipfoot ip-muted',span('','连接就绪后经代理出口自动查询 IP.SB（可关闭）；手动检测另查询浏览器 IP 及 DNS。结果仅代表本次请求。'),link));
+        box('ip-ipfoot ip-muted',span('','路由器经代理查询 IP.SB 和 IPinfo.io（可在设置中关闭归属地查询）。点击「检测 IP / DNS」后，本页还会在换线并放行后重测浏览器 IP（IP.SB）和出口 DNS（含 Akamai 观测）。伪装检测需单独发起。'),link));
     if(!app.dnsResize)app.dnsResize=watchWidth(slot,function(){
         var chart=slot.querySelector('.ip-dns-trend');
         if(chart)reconcile(chart,dnsTrend(app.statusUnknown||!app.st.running?[]:app.st.dns_quality?.samples,chart));
     });
     paintMinis(app);
 }
-async function lookup(app){
-    if(app.testing)return;
-    var previous=app.dnsResult?.resolver?.ok?app.dnsResult.resolver.answers||[]:null;
-    app.testing=true;app.ips=[];app.dnsResult=null;app.dnsResolverNote='';paintIPs(app);
-    var route=app.signature,controller=new AbortController(),timer=window.setTimeout(function(){controller.abort();},6500);
-    var browser=fetch('https://api.ip.sb/geoip',{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal}).then(async function(r){
+// Use the same serialized status request as the ordinary sampler even when the
+// user has selected a long interval. Stop early on completion or navigation.
+async function followStatus(app,waiting){
+    for(var i=0;i<20&&app.root.isConnected&&waiting();i++){
+        if(i)await wait(1000);
+        if(!app.root.isConnected||!waiting())return;
+        await refresh(app,false);
+    }
+}
+async function confirmExit(app,challenge){
+    if(app.confirming||app.statusUnknown||app.st.strict_exit?.challenge!==challenge)return;
+    app.confirming=challenge;paintIPs(app);
+    try{
+        var result=await api.exitconfirm(challenge);
+        say(app.toast,result.message,result.ok?'ip-hint':'ip-bad');
+        if(result.ok){
+            await followStatus(app,function(){return app.confirming===challenge;});
+            if(app.toast.textContent===result.message)set(app.toast);
+        }else await refresh(app,false);
+    }catch(_){say(app.toast,'未收到确认结果，请核对当前出口','ip-warn');}
+    finally{if(app.confirming===challenge){app.confirming=null;paintIPs(app);}}
+}
+function clearDetails(app){
+    app.details?.abort();app.details=null;app.ips[0]=null;app.dnsResult=null;app.dnsResolverNote='';
+}
+async function browserIP(controller){
+    var timer=window.setTimeout(function(){controller.abort();},6500);
+    try{
+        var r=await fetch('https://api.ip.sb/geoip',{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal});
         if(!r.ok)throw new Error();
         var g=await r.json();
         if(typeof g.ip!=='string'||!/^[0-9:.a-f]{3,45}$/i.test(g.ip))throw new Error();
         return {geo:g,stamp:Math.floor(Date.now()/1000)};
-    }).catch(function(){return {message:'浏览器无法访问 IP.SB'};}).finally(function(){window.clearTimeout(timer);});
-    var exit=app.readonly?{message:'仅限管理员发起代理查询'}:!app.st.healthy?{message:'链路未就绪，未发起查询'}:api.exitip().then(function(r){
-        return r.ok&&r.geo&&r.geo.ip?r:{message:r.message||'未能获取出口地址'};
-    }).catch(function(){return {message:'查询超时或失败，未回退直连'};});
-    var dns=app.readonly?Promise.resolve({ok:false,message:'仅管理员可发起检测'}):!app.st.running?Promise.resolve({ok:false,message:'正式核心未运行，未发起查询'}):api.dnscheck().catch(function(){return {ok:false,message:'DNS 检测请求失败，未回退直连'};});
-    var result=await Promise.all([browser,exit,dns]);app.ips=result.slice(0,2);app.dnsResult=result[2];
-    app.testing=false;
-    if(app.st.strict_exit?.enabled){app.autoExitKey=null;applyAutoExit(app,app.st);}
-    if(route===app.signature&&app.st.dns_quality?.consistency&&previous&&app.dnsResult?.resolver?.ok){
-        var next=app.dnsResult.resolver.answers||[];
-        if(previous.length&&next.length)app.dnsResolverNote=JSON.stringify(previous.slice().sort())===JSON.stringify(next.slice().sort())?'两次手动观测的递归解析器相同。':'两次手动观测的递归解析器不同；公共 DNS 的负载均衡、缓存及任播均可能造成变化，不能仅凭此判断泄漏。';
+    }catch(_){return {message:'浏览器无法访问 IP.SB'};}
+    finally{window.clearTimeout(timer);}
+}
+function checkDetails(app){
+    if(!app.followDetails||app.details||app.detailRetry>=2||app.exitWait||app.statusUnknown||!app.root.isConnected||!app.st.healthy||app.st.strict_exit?.blocked||app.st.exit_ip?.pending)return;
+    var job=app.details=new AbortController(),previous=app.dnsResult?.resolver?.answers;
+    app.ips[0]={pending:true,message:'正在检测浏览器出口…'};
+    app.dnsResult=app.readonly?null:{pending:true,message:'正在查询出口 DNS…'};
+    app.dnsResolverNote='';
+    browserIP(job).then(function(r){
+        if(app.details!==job)return;
+        app.ips[0]=r;paintIPs(app);
+    });
+    if(app.readonly)return;
+    api.dnscheck().catch(function(){return {ok:false,message:'DNS 检测请求失败，未回退直连'};}).then(function(r){
+        if(app.details!==job)return;
+        if(r.changed){
+            clearDetails(app);
+            // One retry if the server saw a transition between two identical samples.
+            if(++app.detailRetry<2)window.setTimeout(function(){if(app.root.isConnected)refresh(app,false);},500);
+        }else{
+            app.dnsResult=r;
+            if(app.st.dns_quality?.consistency&&previous?.length&&r.resolver?.ok&&r.resolver.answers?.length)
+                app.dnsResolverNote=JSON.stringify(previous.slice().sort())===JSON.stringify(r.resolver.answers.slice().sort())?'两次观测的递归解析器相同。':'两次观测的递归解析器不同，公共 DNS 负载均衡、缓存及任播均可能造成变化，不能仅凭此判断泄漏。';
+        }
+        paintIPs(app);drawReview(app);
+    });
+}
+async function lookup(app){
+    if(app.exitWait||app.statusUnknown)return;
+    var st=app.st,x=st.exit_ip;
+    if(!st.running||!st.healthy&&!st.strict_exit?.enabled){paintIPs(app);return;}
+    app.followDetails=true;app.detailRetry=0;
+    if(!app.ips[0]?.pending&&!app.dnsResult?.pending)app.details=null;
+    if(app.readonly){checkDetails(app);paintIPs(app);return;}
+    var job=app.exitWait={previous:x?.pending?null:x?.check_id};
+    applyAutoExit(app,st);paintIPs(app);guardNotice(app);
+    try{
+        var result=x?.pending?x:await api.exitip();
+        if(app.exitWait!==job)return;
+        if(!result.pending){say(app.toast,result.message||'未能提交检测','ip-warn');return;}
+        // A sampler started before the acknowledgement may hold an older snapshot.
+        if(app.polling)await app.polling;
+        if(app.exitWait!==job)return;
+        if(result.previous_id!==undefined)job.previous=result.previous_id;
+        job.accepted=true;
+        await followStatus(app,function(){return app.exitWait===job;});
+        if(app.exitWait===job)say(app.toast,'后台尚未返回新结果，将随运行状态更新。','ip-hint');
+    }catch(_){say(app.toast,'未收到检测请求的回执，请核对后台状态。','ip-warn');}
+    finally{
+        if(app.exitWait===job){
+            app.exitWait=null;applyAutoExit(app,app.st);checkDetails(app);paintIPs(app);guardNotice(app);
+        }
     }
-    if(route!==app.signature||app.statusUnknown||app.dnsResult?.changed){app.dnsResolverNote='';app.ips[0]={message:'线路已变化，请重新检测'};app.ips[1]={message:'线路已变化，请重新检测'};app.dnsResult={message:'线路已变化，请重新检测'};}
-    paintIPs(app);drawReview(app);
 }
 function sourceRecords(app){
     var reports=(app.st.sources||[]).slice();
@@ -981,10 +1121,13 @@ function guardNotice(app){
     else if(s.lan_present===false){tone='ip-bad';detail='找不到 '+(m.lan||'br-lan')+'。当前保护无法覆盖该接口，请检查 LAN 设备名。';}
     else if(!s.guard||!s.guard_bound){tone='ip-bad';detail='未确认断网保护已绑定 '+(m.lan||'br-lan')+'。设备可能直连，请检查网络接口、分载和防火墙。';}
     else {
-        var locked=!s.healthy||s.strict_exit?.blocked;
-        label=locked?'保护已锁定':'断网保护';
-        tone=locked?'ip-warn':'ip-green';
-        if(locked)detail='断网保护规则已加载。'+(s.strict_exit?.blocked?s.strict_exit.reason:s.message||'');
+        var rechecking=!s.healthy&&s.forwarding_locked===false&&!s.strict_exit?.blocked;
+        var locked=!rechecking&&(!s.healthy||s.strict_exit?.blocked);
+        label=rechecking?'线路复检中':locked?'保护已锁定':'断网保护';
+        tone=locked||rechecking?'ip-warn':'ip-green';
+        if(locked)detail='断网保护规则已加载。'+(s.strict_exit?.blocked?strictReason(app):s.message||'');
+        if(s.strict_exit?.blocked&&s.strict_exit.challenge&&app.ips[1]?.geo?.ip===s.strict_exit.current)
+            detail+=app.readonly?' 请联系管理员确认出口。':' 请在下方「公网出口」核对地址，再点击「确认本次放行」。';
         if(m.device_default==='direct')detail+=' 未登记设备默认直连。';
         if(exceptions)detail+=' '+exceptions+' 条直连规则不受保护。';
     }
@@ -1007,32 +1150,41 @@ function guardNotice(app){
         if(failure&&app.alert.firstChild)app.alert.firstChild.append(button('查看诊断','pulse',function(){topology(app);},'ip-diagnose'));
     }
 }
-function paint(app,st){
-    var restored=app.statusUnknown;app.statusUnknown=false;app.st=st;anchorClock(app,st);
-    var signature=JSON.stringify([st.running,st.healthy,st.diagnostic_run,(st.groups||[]).map(function(g){return [g.name,g.id,g.now,g.resource_id];}),app.cfg.main.dns,app.cfg.main.dns_fallback,app.cfg.main.bootstrap_dns,app.cfg.main.node_dns,app.cfg.main.bootstrap_fallback,app.cfg.main.node_dns_fallback,app.cfg.main.dns_optimize,app.cfg.main.dns_quality_mode,app.cfg.main.dns_consistency]);
-    var ipChanged=app.signature&&signature!==app.signature&&(app.ips[0]?.geo||app.ips[1]?.geo||app.dnsResult);
-    if(ipChanged){app.dnsResolverNote='';app.ips[0]={message:'线路已变化，请重新检测'};app.ips[1]={message:'线路已变化，请重新检测'};app.dnsResult={message:'线路已变化，请重新检测'};}
-    var changed=signature!==app.signature;
-    app.signature=signature;
-    if(changed)app.autoExitKey=null;
+function pathKey(st){
+    return JSON.stringify([st.running,st.diagnostic_run,(st.groups||[]).filter(function(g){return ['PRE','MAIN','POST'].includes(g.name);}).map(function(g){return [g.name,g.id,g.now,g.resource_id];})]);
+}
+function paint(app,st,record){
+    var restored=app.statusUnknown,signature=pathKey(st),changed=app.signature!==signature;
+    var ready=st.running&&st.healthy&&!st.strict_exit?.blocked;
+    var availability=app.st.healthy!==st.healthy||!!app.st.strict_exit?.blocked!==!!st.strict_exit?.blocked;
+    if(changed){
+        app.obsoleteCheck=app.st.exit_ip?.check_id;
+        app.signature=signature;app.exitWait=null;app.autoExitKey=null;
+    }
+    app.statusUnknown=false;app.st=st;anchorClock(app,st);
+    if(changed||availability||restored){clearDetails(app);app.detailRetry=0;}
+    if(app.confirming&&app.confirming!==st.strict_exit?.challenge)app.confirming=null;
     var autoChanged=applyAutoExit(app,st);
+    if(ready)checkDetails(app);
+    else if(st.strict_exit?.blocked)app.ips[0]={message:'严格出口锁定，放行后可检测浏览器 IP'};
     var bootKey=JSON.stringify(st.bootstrap||{}),expired=app.report&&Math.abs(Date.now()/1000-app.report.stamp)>300;
     var bootChanged=bootKey!==app.bootKey;app.bootKey=bootKey;
-    var qualityKey=JSON.stringify(st.dns_quality||{}),qualityChanged=qualityKey!==app.qualityKey;app.qualityKey=qualityKey;
-    if((changed||expired)&&(app.report||app.privacyTask))discardReview(app,expired?'结果已超过 5 分钟，请重测':'线路已变化，请重测');
-    else if(changed||restored||bootChanged||ipChanged||qualityChanged||autoChanged){paintIPs(app);if(changed||restored||bootChanged||ipChanged)drawReview(app);}
+    var qualityKey=JSON.stringify([st.dns_quality,st.checks?.dns,st.checks?.stamp,st.ipinfo,st.dns_transport_note]),qualityChanged=qualityKey!==app.qualityKey;app.qualityKey=qualityKey;
+    if((changed||expired||!ready)&&(app.report||app.privacyTask))discardReview(app,expired?'结果已超过 5 分钟，请重测':'线路已变化，已清除旧评分。需要时可重新检测。');
+    else if(changed||restored||bootChanged||availability||qualityChanged||autoChanged){paintIPs(app);if(changed||restored||bootChanged||availability)drawReview(app);}
     patchDisplay(app.state,runBadge(app,st));
-    guardNotice(app);paintTraffic(app);paintSources(app);paintMinis(app);updateClocks(app);drawSwitchHistory(app);
-    patchDisplay(app.end,span('ip-muted','iProxy 2.2.3-r1  ·  Mihomo '+(st.core||'未安装')),span('ip-muted','已连接 ',clockNode(app,'connected'),' · 核心运行 ',clockNode(app,'core')),span('ip-muted',icon('pulse'),' '+app.interval+' 秒采样  ·  '+dateTime(Date.now()/1000,true)));
+    guardNotice(app);paintTraffic(app,record);paintSources(app);paintMinis(app);updateClocks(app);drawSwitchHistory(app);
+    var applied={selector:'节点热切换',reload:'核心热重载',restart:'核心重启',fallback:'回退重启',unchanged:'配置未变'}[st.apply_mode];
+    patchDisplay(app.end,span('ip-muted','iProxy 2.2.4-r1  ·  Mihomo '+(st.core||'未安装')+(applied?' · 上次应用方式为'+applied:'')),span('ip-muted','已连接 ',clockNode(app,'connected'),' · 核心运行 ',clockNode(app,'core')),span('ip-muted',icon('pulse'),' '+app.interval+' 秒采样  ·  '+dateTime(Date.now()/1000,true)));
     if(app.topology?.d.open)drawTopology(app,app.topology);
 }
-async function refresh(app){
+async function refresh(app,record){
     if(app.polling)return app.polling;
     app.polling=boundedStatus().then(function(s){
         if(!s||s.ok===false||typeof s.running!=='boolean')throw new Error();
-        paint(app,s);
+        paint(app,s,record);
     }).catch(function(){
-        app.statusUnknown=true;app.ips[1]={message:'状态读取失败，出口信息已失效'};app.autoExitKey=null;app.dnsResult=null;app.dnsResolverNote='';discardReview(app,'请重新检测');paintIPs(app);paintMinis(app);
+        app.statusUnknown=true;app.exitWait=null;app.confirming=null;clearDetails(app);app.ips[1]={message:'状态读取失败，出口信息已失效'};app.autoExitKey=null;discardReview(app,'请重新检测');paintIPs(app);paintMinis(app);
         patchDisplay(app.state,runBadge(app,app.st));
         set(app.guard,span('ip-chip ip-bad','保护未确认'));
         app.alertKey=null;updateClocks(app);
@@ -1076,7 +1228,8 @@ async function syncNodes(app,dialog,ctx,redraw){
 }
 async function save(app,dialog,ctx){
     if(app.readonly||dialog.d.busy)return;
-    var before=app.cfg.main,after=ctx.main;
+    var before=app.cfg.main,after=ctx.main,issue=settings.strictIssue(after,ctx.catalog);
+    if(issue){say(dialog.msg,issue.message,'ip-warn');return;}
     if(flag(before,'enabled')&&flag(before,'transparent',true)&&flag(before,'kill_switch',true)&&
       (!flag(after,'enabled')||!flag(after,'transparent',true)||!flag(after,'kill_switch',true))&&
       !window.confirm('这会解除断网保护，受管设备可能恢复直连。确定保存吗？'))return;
@@ -1085,16 +1238,29 @@ async function save(app,dialog,ctx){
         var touched=await config.save(app.cfg,ctx);
         if(!touched){dialog.d.close();return;}
         discardReview(app,'配置已更新，请重测');
-        app.cfg=await config.load();
-        var ok=true;
+        app.cfg=await config.load();paintIPs(app);
+        var ok=true,prior=app.signature,switching=Object.keys(roles).some(function(r){
+            return [r,r+'_mode',r+'_id'].some(function(k){return before[k]!==after[k];});
+        });
         if(!app.st.supervising||app.justStopped){
             try{ok=(await api.restart()).ok;app.justStopped=false;}catch(_){ok=false;}
+        }else if(flag(app.cfg.main,'enabled')){
+            try{ok=(await api.reload()).ok;}catch(_){ok=false;}
         }
         app.feedkey=null;
         dialog.d.close();
         if(ok)window.setTimeout(function(){if(app.toast.textContent.includes('请等待运行状态更新'))set(app.toast);},6500);
         say(app.toast,ok?'已保存。请等待运行状态更新。':'配置已保存，服务重载未确认，请在设置中重新启动。',ok?'ip-hint':'ip-warn');
-        await refresh(app);
+        if(ok&&switching&&flag(app.cfg.main,'enabled')){
+            var ticket=app.switchTicket={};
+            followStatus(app,function(){
+                var st=app.st;
+                if(ticket!==app.switchTicket||app.statusUnknown)return false;
+                if(app.signature===prior||st.exit_ip?.pending)return true;
+                if(st.strict_exit?.enabled)return !st.exit_ip;
+                return !st.healthy||flag(app.cfg.main,'auto_exitip',true)&&!st.exit_ip;
+            });
+        }else await refresh(app);
         if(!flag(app.cfg.main,'enabled')&&(ctx.tab==='sources'||ctx.sourcesChanged)&&ctx.rows.some(function(s){return s['.type']==='source'&&flag(s,'enabled',true);}))
             await runAction(app,'sync',app.toast);
     }catch(err){say(dialog.msg,err.message||'读取配置失败，请刷新后核对保存结果。');}
@@ -1263,7 +1429,7 @@ async function picker(app,start,parent,filter){
     set(m.body,box('ip-row',tabs,box('ip-tools',reload,sync,probe,independent)),
         box('ip-row ip-filters',box('ip-tools',source,search,sort),details),active,grid,more,
         box('ip-muted ip-footnote','节点、订阅与策略组均可选。彩条为当前链路位置的测速结果；灰色为未测。链路检测覆盖已加载的运行节点；停核后可单独检测全部已缓存节点，不改变接管规则。'),
-        box('ip-muted','前置和后置需在「设置 → 代理链路」独立启用。'));
+        box('ip-muted','前置和后置需在「设置 → 代理链路」独立启用。保存后优先热切换，实际应用方式见首页底部。'));
     set(m.foot,summary,box('ip-tools',closeBtn(m),confirm));draw();
 }
 function checkPanel(st){
@@ -1383,7 +1549,7 @@ function drawTopology(app,m){
     var info=box('ip-routeinfo',
         branch('dns','引导 / 节点 DNS',(st.bootstrap?.configured||['自动']).join(' · ')+' / '+(st.bootstrap?.node||['继承引导']).join(' · ')+(st.bootstrap?.message?' · '+st.bootstrap.message:'')),
         branch('dns','普通 DNS · DoH',roles[last]+' → '+(c.dns||'https://1.1.1.1/dns-query').split('?')[0]+(c.dns_fallback?' · 含备用 DoH':'')),
-        branch('pin','最终出口 IP',geo?(app.hidden?'已隐藏':geo.ip)+' · '+locationName(geo):'可在首页点击「检测 IP / DNS」'),
+        branch('pin','最终出口 IP',geo?(app.hidden?'已隐藏':geo.ip+' · '+locationName(geo)):'可在首页点击「检测 IP / DNS」'),
         branch('play','流媒体分流',flag(c,'stream')?(media.node||media.now||'等待运行数据'):'未单独启用'),
         branch('route','直连例外',direct+' 条设备规则 · '+(c.device_default==='direct'?'默认直连':'区域绕过 '+(c.region&&c.region!=='none'?c.region:'关闭'))));
     var regionInfo=st.regional||{};
@@ -1424,9 +1590,9 @@ function startStandaloneSamples(app){
     stopStandaloneSamples(app);app.timer=window.setInterval(function(){if(!app.root.isConnected){if(app.attached)stopStandaloneSamples(app);return;}if(!app.attached){app.attached=true;isolateStandalone(app.root);}refreshStandalone(app);},app.interval*1000);
 }
 function paintStandalone(app,st){
+    var sig=pathKey(st);
+    if(app.signature!==sig){app.obsoleteCheck=app.st.exit_ip?.check_id;app.ips=[];app.autoExitKey=null;app.signature=sig;}
     app.st=st;app.statusUnknown=false;anchorClock(app,st);
-    var sig=JSON.stringify([st.running,st.healthy,st.diagnostic_run,(st.groups||[]).map(function(g){return [g.name,g.id,g.now];})]);
-    if(app.signature!==sig){app.ips=[];app.autoExitKey=null;app.signature=sig;}
     applyAutoExit(app,st);recordSample(app,monitorSample(st));
     patchDisplay(app.state,runBadge(app,st));patchDisplay(app.connection,span('','已连接 · LuCI 会话'),span('',' · 线路 ',clockNode(app,'connected')));
     paintMinis(app);
@@ -1491,7 +1657,7 @@ return view.extend({
             delete app.popups[k];if(!app.minis?.[k])openMini(app,k);
             try{e.source.postMessage({type:'iproxy-return-ack',kind:k},e.origin);}catch(_){}
         });
-        window.addEventListener?.('pagehide',function(e){stopSamples(app);stopClock(app);disposeMinis(app);if(!e.persisted){app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}});
+        window.addEventListener?.('pagehide',function(e){if(app.mapConsent){app.mapConsent=null;paintIPs(app);}clearDetails(app);app.exitWait=null;app.confirming=null;app.autoExitKey=null;stopSamples(app);stopClock(app);disposeMinis(app);if(!e.persisted){app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}});
         window.addEventListener?.('pageshow',function(e){if(e.persisted&&app.root.isConnected){startSamples(app);startClock(app);refresh(app);}});
         document.addEventListener?.('visibilitychange',function(){if(app.root.isConnected&&!document.hidden){startSamples(app);refresh(app);}else if(app.root.isConnected&&externalWindows(app).length)startSamples(app);});
         var requested=monitorParam('iproxy-inline'),showSettings=monitorParam('iproxy-settings')==='basic';

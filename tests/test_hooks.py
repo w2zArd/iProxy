@@ -81,6 +81,13 @@ esac''')
         self.assertTrue(foreign.is_file() and self.cfg.is_file())
         self.assertFalse(log.exists() or saved.exists())
 
+    def test_reload_and_explicit_restart_are_distinct(self):
+        rc='root/etc/init.d/iproxy'
+        for action,cmd in [('reload_service','notify'),('restart','force-restart')]:
+            self.log.write_text('')
+            self.assertEqual(self.invoke(rc,action,ON='1'),0)
+            self.assertEqual(self.log.read_text(),'python -B /usr/libexec/iproxy/service.py '+cmd+'\n')
+
     def test_service_stop_and_emergency_lock(self):
         rc='root/etc/init.d/iproxy'
         self.assertEqual(self.invoke(rc,'start_service'),0)

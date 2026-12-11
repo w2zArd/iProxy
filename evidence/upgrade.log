@@ -1,5 +1,0 @@
-iProxy_2.2.2-r1_x86_64.ipk 6e929851986461985a704e09f93b0842cf1c590e5d58b3df5470b97ce2424656
-iProxy_2.2.3-r1_x86_64.ipk a9edf05af601d8f7ba0282d31e80531b843af57e787df065d4c114bd038b190f
-PASS same package, schema, core, license, dependencies and existing interfaces; strict approval admin-only
-PASS simulated overlay retained modified UCI and cache; no opkg or kernel executed
-Changed installed files: ['etc/config/iproxy', 'etc/init.d/iproxy', 'usr/libexec/iproxy/app_meta.py', 'usr/libexec/iproxy/firewall.py', 'usr/libexec/iproxy/policy.py', 'usr/libexec/iproxy/service.py', 'usr/libexec/rpcd/iproxy', 'usr/share/iproxy/NOTICE', 'usr/share/iproxy/default-config', 'usr/share/rpcd/acl.d/luci-app-iproxy.json', 'www/luci-static/resources/iproxy/settings.js', 'www/luci-static/resources/iproxy/theme.js', 'www/luci-static/resources/view/iproxy.js']

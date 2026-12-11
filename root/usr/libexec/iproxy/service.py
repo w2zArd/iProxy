@@ -25,6 +25,7 @@ import regional
 import switching
 import observability
 import exit_guard
+import hotapply
 from app_meta import runtime_name, VERSION as APP_VERSION
 from policy import apply_clients, build, flag, ConfigError, SelectionError, DEFAULT_TEST
 
@@ -296,6 +297,11 @@ class Supervisor:
     def __init__(self):
         self.child=None
         self.config=None
+        self.loaded_config=None
+        self.active_settings=None
+        self.pending_settings=None
+        self.hot_candidate=False
+        self.reload_pending=False
         self.state=dict(running=False,healthy=False,guard=firewall.active(),core=VERSION)
         self.last=None
         self.window=HealthWindow()
@@ -312,6 +318,7 @@ class Supervisor:
         self.labels={}
         self.capacity=None
         self.switcher=None
+        self.switch_owner=None
         self.next_region=0
         self.measured={}
         self.paths_at=0
@@ -327,6 +334,15 @@ class Supervisor:
         self.exit_wait_paths=False
         self.exit_retry_at=0
         self.exit_failures=0
+        self.exit_request=None
+        self.exit_id=None
+        self.info_address=None
+        self.info_epoch=0
+        self.info_cache=None
+        self.info_limited_until=0
+        self.path_epoch=self.path_job_epoch=0
+        self.need_close=False
+        self.next_close=0
         self.latency_epoch=0
         self.latency_job_epoch=0
         try:prior=json.loads(read(RUN/'switch-history.json','{}'))
@@ -351,29 +367,59 @@ class Supervisor:
         return self.strict
 
     def strict_route(self):
-        if not self.state.get('running') or not self.state.get('healthy') or self.exit_wait_paths:return None
-        groups=[g for g in self.state.get('groups',[]) if g.get('name') in ('PRE','MAIN','POST')]
-        if not self.config:return None
+        # A route can be measured while LAN forwarding and health are still down.
+        # Only strict_status() can combine this with health to authorize forwarding.
+        if not self.state.get('running') or self.exit_wait_paths or not self.config:return None
+        defs={g['name']:g for g in self.config.get('proxy-groups',[])}
         leaves={p['name'] for p in self.config.get('proxies',[])}
-        expected={g['name'] for g in self.config.get('proxy-groups',[]) if g['name'] in ('PRE','MAIN','POST')}
-        if {g.get('name') for g in groups}!=expected or any(g.get('now') not in leaves for g in groups):return None
-        if not flag(self.main,'transparent',True) or not flag(self.main,'kill_switch',True) or flag(self.main,'stream') or any(g['type']=='load-balance' or (g['type']!='select' and len(g['proxies'])>1) for g in self.config['proxy-groups']):return None
+        if not flag(self.main,'transparent',True) or not flag(self.main,'kill_switch',True) or flag(self.main,'stream'):return None
+        if any(g['type']=='load-balance' or (g['type']!='select' and len(g['proxies'])>1) for g in defs.values()):return None
+        stages={'PRE','MAIN','POST'} & defs.keys()
+        observed={g['name']:g.get('now') for g in self.state.get('groups',[]) if g.get('name') in ('PRE','MAIN','POST')}
+        if 'MAIN' not in stages or observed.keys()!=stages:return None
+        for role,name in observed.items():
+            if name not in leaves:return None
+            # A valid leaf from another stage is not evidence for this one.
+            stack=[role];visited=set()
+            while stack:
+                member=stack.pop()
+                if member==name:break
+                if member in defs and member not in visited:
+                    visited.add(member)
+                    stack.extend(defs[member]['proxies'])
+            else:return None
         return auto_exit_route(self.state)
 
     def strict_lock(self):
-        # Preserve path-health status so local exit checks can run while forwarding is locked.
+        # Do not open the LAN or make a direct exception for a measurement.
         if self.mode!='lock' or not firewall.intact(self.main,'lock'):
             was_live=self.mode=='live'
             firewall.apply(self.main,'lock')
             self.mode='lock'
-            if was_live:
-                import monitor
-                self.job('close',monitor.api,self.token,'/connections','DELETE')
+            if was_live and self.child is not None:self.need_close=True
+        if self.need_close and time.monotonic()>=self.next_close and 'close' not in self.jobs:
+            import monitor
+            self.job('close',monitor.api,self.token,'/connections','DELETE')
 
     def strict_status(self):
         gate=self.strict_gate()
         if gate is None:return True
-        state=gate.status(self.strict_route(),self.strict_period()+12)
+        route=self.strict_route()
+        state=gate.status(route,self.strict_period()+12)
+        if not self.state.get('running'):
+            state['reason']=self.problem or self.state.get('message') or '等待代理核心启动'
+        elif not route:
+            state['reason']='等待核心返回当前线路，随后自动检测出口'
+        elif self.need_close:
+            state['reason']='正在清理旧线路连接，保持锁定'
+        elif not self.state.get('healthy'):
+            checks=self.state.get('checks') or {}
+            failures=[checks[k].get('message') or k.upper()+' 检测失败' for k in ('https','dns') if checks.get(k,{}).get('ok') is False]
+            reason='、'.join(failures) or '等待 HTTPS 和 DNS 检测'
+            state['reason']=(state['reason']+'。' if state['challenge'] else '')+reason
+        elif not gate.current and self.state.get('exit_ip',{}).get('pending'):
+            state['reason']='路由器正在通过当前代理检测出口，受管设备保持锁定'
+        state['blocked']=bool(state['blocked'] or not self.state.get('healthy') or self.need_close)
         self.state['strict_exit']=state
         if state['blocked']:self.strict_lock()
         return not state['blocked']
@@ -392,6 +438,7 @@ class Supervisor:
         self.window.clear()
         self.state.pop('request_latency',None)
         self.state['metrics']={}
+        self.state['checks']={}
         self.connected_wall=0
         self.next_health=0
 
@@ -399,9 +446,12 @@ class Supervisor:
         previous=tuple((g.get('name'),g.get('now')) for g in self.state.get('groups',[]) if g.get('name') in ('PRE','MAIN','POST'))
         current=tuple((g.get('name'),g.get('now')) for g in groups if g.get('name') in ('PRE','MAIN','POST'))
         if previous and previous!=current:
-            if self.strict_gate() is not None:
-                self.state['healthy']=False;self.clear_auto_exit();self.strict_lock()
+            self.state['diagnostic_run']=secrets.token_hex(8)
+            self.state['healthy']=False
+            self.clear_auto_exit()
+            if self.strict_gate() is not None:self.strict_lock()
             self.clear_latency()
+            self.next_sample=0
         if self.history.observe(groups):
             self.state['switch_history']=self.history.rows
             try:atomic(RUN/'switch-history.json',json.dumps(self.history.snapshot(),ensure_ascii=False))
@@ -412,6 +462,7 @@ class Supervisor:
         self.state['running']=self.child is not None and self.child.poll() is None
         self.strict_status()
         self.state['guard']=firewall.active()
+        self.state['forwarding_locked']=self.mode=='lock'
         self.state['updated']=read(CACHE/'last')
         now=time.time()
         if self.state['running'] and self.state.get('healthy') and not self.state.get('strict_exit',{}).get('blocked'):
@@ -437,6 +488,13 @@ class Supervisor:
         self.exit_wait_paths=False
         self.serial+=1
         self.jobs.clear()
+        self.need_close=False
+        self.next_close=0
+        self.exit_request=None
+        self.loaded_config=None
+        self.active_settings=None
+        self.hot_candidate=False
+        self.reload_pending=False
         if self.child is not None:
             if self.child.poll() is None:
                 self.child.terminate()
@@ -450,12 +508,15 @@ class Supervisor:
                           checks={},capacity={},probe={},bootstrap={},switching=[],regional={},dns_quality={})
         self.capacity=None
         self.switcher=None
+        self.switch_owner=None
         self.next_region=0
         self.measured={}
         self.paths_at=0
         self.delay={}
         self.last=None
         self.clear_latency()
+        self.state.pop('dns_transport_note',None)
+        self.state.pop('switch_error',None)
         self.history.pending.clear()
         self.dns_quality.clear()
         self.dns_quality.route_key=None
@@ -469,28 +530,103 @@ class Supervisor:
         self.state['healthy']=False
         self.clear_auto_exit()
 
-    def reload(self):
+    def reload(self,force=False,cfg=None):
+        # UCI's config.change and the explicit LuCI notification may both
+        # arrive for the same edit. Idempotence matters even during validation.
+        if not force and 'config' in self.jobs:
+            if cfg is None:cfg=settings()
+            if self.pending_settings==cfg:
+                self.reload_pending=False
+                return
+        if not force and self.child is not None and self.child.poll() is None and self.config:
+            if cfg is None:cfg=settings()
+            if hotapply.eligible(self.active_settings,cfg):
+                if 'config' in self.jobs:
+                    self.reload_pending=True
+                    return
+                if self.active_settings==cfg:return
+                if not verify():raise ConfigError('Mihomo 文件校验失败，请重新安装原始 IPK')
+                self.announce('正在校验新线路，原线路保持运行')
+                self.load(False,cfg,hot=True)
+                return
         self.lock()
         self.terminate()
         self.config=None
         self.problem=''
         self.state['sources']=[]
         old=self.main
-        self.main=main_config()
-        self.history.configured=any(old.get(k)!=self.main.get(k) for k in ('pre','post','pre_id','main_id','post_id','pre_mode','main_mode','post_mode','post_match'))
+        self.main=cfg['main'] if cfg is not None else main_config()
+        self.history.configured=any(old.get(k)!=self.main.get(k) for k in hotapply.FIELDS)
         self.lock()
         self.announce('正在校验节点与订阅')
         if not verify():raise ConfigError('Mihomo 文件校验失败，请重新安装原始 IPK')
-        self.load(False)
+        self.load(False,cfg)
 
-    def load(self,refresh):
-        cfg=settings()
-        self.main=cfg['main']
+    def load(self,refresh,cfg=None,hot=False):
+        if cfg is None:cfg=settings()
+        if not hot and self.child is not None and self.active_settings!=cfg:
+            self.reload(cfg=cfg)
+            return
+        if not hot:self.main=cfg['main']
+        self.pending_settings=cfg
+        self.hot_candidate=hot
         self.next_update=time.monotonic()+90
         self.job('config',candidate,cfg,refresh,self.token)
 
+    def apply_hot(self,config,manager):
+        import monitor
+        if self.child is None or self.child.poll() is not None or any(x in self.jobs for x in ('media','close')):
+            raise hotapply.HotApplyError('现有核心尚未就绪')
+        # Only the supervisor performs selector changes. Drop all asynchronous
+        # observations before using the old process for the new path.
+        self.serial+=1
+        self.jobs.clear()
+        self.history.pending.clear()
+        self.history.configured=True
+        self.clear_auto_exit()
+        self.clear_latency()
+        self.exit_wait_paths=True
+        self.state.update(healthy=False,groups=[],nodes=[],probe={},switching=[],capacity={},
+                          diagnostic_run=secrets.token_hex(8),total_nodes=0,alive_nodes=0)
+        self.state.pop('switch_error',None)
+        self.state.pop('dns_transport_note',None)
+        self.measured={}
+        self.paths_at=0
+        self.delay={}
+        self.fail=0
+        self.media=''
+        self.connected_wall=0
+        self.next_sample=self.next_health=self.next_paths=self.next_media=self.next_boot=0
+        (RUN/'measurements.json').unlink(missing_ok=True)
+        strict=self.strict_gate() is not None
+        protected=flag(self.main,'transparent',True) and flag(self.main,'kill_switch',True)
+        if strict:
+            self.lock()
+            # Do not let a delayed asynchronous close kill new probes or leave
+            # a stream on the old address after the user confirms the new one.
+            try:monitor.api(self.token,'/connections','DELETE',timeout=3)
+            except Exception:raise hotapply.HotApplyError('旧连接清理未确认') from None
+            self.need_close=False
+        self.announce('正在应用新线路，等待核对实际选路')
+        method=hotapply.apply(self.token,self.config,config,loaded=self.loaded_config,
+                              before_reload=self.lock if protected and not strict else None)
+        if self.child.poll() is not None or not listening(config):
+            raise hotapply.HotApplyError('热切换后未确认全部监听端口')
+        atomic(RUN/'config.yaml',json.dumps(config,ensure_ascii=False))
+        if method=='reload':self.loaded_config=config
+        self.config=config
+        self.capacity=manager
+        self.switcher=switching.Manager(self.main,config,self.labels)
+        self.state['apply_mode']=method
+        self.start_diagnostics()
+        self.announce('已保留核心进程，正在复检新线路、出口和 DNS')
+
     def accepted(self,result):
         config,report,staged,used,self.labels,manager=result
+        hot=self.hot_candidate
+        self.hot_candidate=False
+        cfg=self.pending_settings
+        self.main=cfg['main']
         commit(report,staged,used)
         self.state.update(sources=report,report_at=time.time())
         self.problem='部分订阅下载失败，请检查订阅状态' if any('失败' in s['state'] for s in report) else ''
@@ -502,13 +638,31 @@ class Supervisor:
             if staged and not self.problem:self.next_update=time.monotonic()+period
         else:self.next_update=float('inf')
         if config!=self.config or not self.child:
+            if hot:
+                try:self.apply_hot(config,manager)
+                except hotapply.HotApplyError:
+                    self.problem='热切换未通过核验，已转为受保护重启。'+self.problem
+                else:
+                    self.active_settings=cfg
+                    return
             self.lock()
             self.terminate()
+            # Old controller workers must never be able to mutate a successor.
+            self.token=secrets.token_hex(32)
+            config['secret']=self.token
             self.config=config
             self.capacity=manager
             self.switcher=switching.Manager(self.main,config,self.labels)
+            self.state['apply_mode']='fallback' if hot else 'restart'
             self.launch()
-        else:self.announce('订阅核验完成，现有连接保留。'+self.problem)
+        else:
+            if hot:
+                # Scheduler-only changes need neither a graph change nor a restart.
+                self.switcher=switching.Manager(self.main,config,self.labels)
+                self.state['switching']=self.switcher.status()
+                self.state['apply_mode']='unchanged'
+            self.announce(('选路参数已更新，现有连接保留。' if hot else '订阅核验完成，现有连接保留。')+self.problem)
+        self.active_settings=cfg
 
     def launch(self):
         if occupied(self.config):raise ConfigError('入口或内部端口被占用，请检查 17530–17535 和 SOCKS5 端口')
@@ -523,6 +677,11 @@ class Supervisor:
         self.core_started_wall=time.time()
         self.connected_wall=0
         self.state['diagnostic_run']=secrets.token_hex(8)
+        self.loaded_config=self.config
+        self.start_diagnostics()
+        self.announce('正在确认真实出口及 DNS 连通性')
+
+    def start_diagnostics(self):
         self.dns_quality.start(self.main,self.config)
         self.dns_quality.settings['repeat_allowed']=bool(self.capacity is not None and not any(v['sessions'] for v in self.capacity.limits.values()))
         self.state['dns_quality']=self.dns_quality.status()
@@ -530,13 +689,18 @@ class Supervisor:
         self.state['bootstrap']={'configured':[x.split('?')[0] for x in dns.get('default-nameserver',[])],
                                  'node':[x.split('?')[0] for x in dns.get('proxy-server-nameserver',[])],
                                  'message':'等待节点域名检查'}
-        self.announce('正在确认真实出口及 DNS 连通性')
 
     def result(self,name,value,error):
         import monitor
         now=time.monotonic()
         if name=='config':
+            if self.reload_pending:
+                self.reload_pending=False
+                if value:value[0].close()
+                self.reload()
+                return
             if error:
+                self.hot_candidate=False
                 if isinstance(error,SelectionError):
                     self.lock()
                     self.terminate()
@@ -553,10 +717,16 @@ class Supervisor:
                     self.result('config',None,value[1])
                     commit(*value[1].catalog_updates,prune=False)
                 else:self.accepted(value[1])
+        elif name=='close':
+            if self.need_close:
+                self.need_close=error is not None
+                self.next_close=now+2 if error else 0
+                self.next_sample=0
         elif name=='bootstrap':
             self.next_boot=now+60
             self.state.setdefault('bootstrap',{}).update(value or dict(ok=False,message='引导 DNS 检测未完成'))
         elif name=='health':
+            if self.single_session():self.next_sample=0
             if self.latency_job_epoch!=self.latency_epoch:
                 self.next_health=0
                 return
@@ -569,11 +739,15 @@ class Supervisor:
                 self.state.pop('request_latency',None)
                 self.state['metrics']={'failures':self.fail}
                 self.next_health=now+8
-                if self.mode=='live':
+                if self.strict_gate() is not None:
+                    # Revoke forwarding immediately. Repeated health failures must
+                    # not erase an independent IP result or cancel its retry timer.
+                    if self.mode=='live':self.clear_auto_exit()
+                    self.state['healthy']=False
+                    self.strict_lock()
+                elif self.mode=='live':
                     self.lock()
                     self.job('close',monitor.api,self.token,'/connections','DELETE')
-                elif self.strict_gate() is not None:
-                    self.state['healthy']=False;self.clear_auto_exit()
                 self.state['checks']=getattr(error,'checks',{})
                 if (self.fail==1 or self.fail%5==0) and not (self.capacity and self.capacity.quiet) and not (self.switcher and self.switcher.roles):
                     self.start_probe()
@@ -599,14 +773,23 @@ class Supervisor:
                         self.mode='live'
                     self.announce(' · '.join(filter(None,['出口及 DNS 正常',self.media,self.problem])))
                 else:self.announce('链路检测正常，严格出口检查尚未放行')
+        elif name=='ipinfo':
+            self.finish_ipinfo(value,error)
+            self.next_sample=0
         elif name=='exitip_auto':
             self.finish_auto_exit(value,error)
+            self.next_sample=0
+        elif name=='paths' and self.path_job_epoch!=self.path_epoch:
+            # A selector changed while the old snapshot was being read.
+            self.next_paths=self.next_sample=0
         elif name=='paths' and error:
             if self.strict_gate() is not None:
                 self.exit_wait_paths=True;self.state['healthy']=False;self.clear_auto_exit();self.clear_latency();self.strict_lock()
                 self.next_paths=now+2
+            elif self.exit_wait_paths:self.next_paths=now+2
         elif name=='paths' and not error:
             summary,self.delay=value
+            if self.exit_wait_paths or self.exit_auto_key is None:self.next_sample=0
             self.exit_wait_paths=False
             self.measured=summary.pop('measurements')
             self.paths_at=now
@@ -622,7 +805,7 @@ class Supervisor:
                 if selected and self.delay.get(selected)==0 and self.media.startswith('Netflix 两个'):
                     self.next_media=0
         elif name=='switch':
-            if self.switcher:
+            if self.switcher and self.switch_owner is self.switcher:
                 if not error and value:
                     try:self.switcher.finish(self.token,value,lambda role,node:self.prefer(role,node,value.get('reason'),value.get('state')),now)
                     except Exception:self.state['switch_error']='自动切换请求未完成，将重试'
@@ -659,21 +842,26 @@ class Supervisor:
     def prefer(self,role,node,reason=None,metrics=None):
         import monitor
         from urllib.parse import quote
-        if self.strict_gate() is not None:
-            self.exit_wait_paths=True;self.state['healthy']=False;self.clear_auto_exit();self.strict_lock();self.next_paths=0;self.next_health=0
+        # Invalidate before PUT, even if the controller applies it but times out.
+        self.path_epoch+=1
+        self.exit_wait_paths=True
+        self.clear_auto_exit()
+        self.clear_latency()
+        self.state['healthy']=False
+        self.state['diagnostic_run']=secrets.token_hex(8)
+        self.next_paths=self.next_sample=0
+        if self.strict_gate() is not None:self.strict_lock()
         monitor.api(self.token,'/proxies/'+quote(role,safe=''),'PUT' if node else 'DELETE',
                     {'name':node} if node else None,timeout=1.5)
+        if not hotapply.renew_dns(self.token,self.config):
+            self.state['dns_transport_note']='未确认旧 DoH 连接已结束，请复查出口 DNS'
+        else:self.state.pop('dns_transport_note',None)
         logical=role
         if self.capacity:
             logical=next((r for r,g in self.capacity.select_groups.items() if g==role),role)
         self.history.mark(logical,node,reason or ('capacity' if node else 'capacity_restore'),metrics)
-        self.clear_latency()
         self.dns_quality.clear()
         self.state['dns_quality']=self.dns_quality.status()
-        self.next_paths=0
-        self.next_health=0
-        self.exit_wait_paths=True
-        self.clear_auto_exit()
 
     def clear_auto_exit(self):
         # Drop results and in-flight generations immediately on loss or route change.
@@ -682,77 +870,170 @@ class Supervisor:
         self.exit_retry_at=0
         self.exit_failures=0
         self.state.pop('exit_ip',None)
+        self.state.pop('ipinfo',None)
+        self.info_epoch+=1
         if self.strict is not None:self.strict.invalidate()
 
+    def request_exit(self):
+        marker=RUN/'exit-recheck'
+        if not marker.exists():return
+        try:request=json.loads(read(marker,'{}'))
+        except ValueError:request={}
+        marker.unlink(missing_ok=True)
+        current=self.state.get('exit_ip') or {}
+        # One worker serves automatic, periodic and manual requests. A late
+        # marker that predates a completed check must not launch a second one.
+        if current.get('pending') and 'exitip_auto' in self.jobs:return
+        if current.get('check_id') and 'previous_id' in request and current['check_id']!=request['previous_id']:return
+        self.exit_request=request.get('check_id') or secrets.token_hex(8)
+        self.exit_retry_at=0
+        self.next_sample=0
+
+    def single_session(self):
+        return bool(self.capacity and any(v.get('sessions')==1 for v in self.capacity.limits.values()))
+
     def auto_exit(self):
-        # One lookup for each observed healthy ordinary proxy path, shared by all UIs.
         strict=self.strict_gate() is not None
-        if (not strict and not flag(self.main,'auto_exitip',True)) or not self.state.get('running') or not self.state.get('healthy'):
+        enabled=flag(self.main,'auto_exitip',True)
+        if not self.state.get('running') or (not strict and not self.state.get('healthy')):
             if self.exit_auto_key is not None or 'exit_ip' in self.state:self.clear_auto_exit()
             return
         key=self.strict_route() if strict else auto_exit_route(self.state)
-        if not key or self.exit_wait_paths or 'paths' in self.jobs or 'switch' in self.jobs:return
-        if self.exit_auto_key==key:
-            if not self.exit_retry_at or time.monotonic()<self.exit_retry_at:return
-        elif self.exit_auto_key is not None:self.clear_auto_exit()
-        if 'exitip_auto' in self.jobs:return
+        if not key or self.exit_wait_paths or self.need_close or 'close' in self.jobs:return
+        if self.single_session() and ('health' in self.jobs or 'ipinfo' in self.jobs):return
+        if self.exit_auto_key is not None and self.exit_auto_key!=key:self.clear_auto_exit()
+        if not self.exit_request:
+            if not strict and not enabled:return
+            if self.exit_auto_key==key and (not self.exit_retry_at or time.monotonic()<self.exit_retry_at):return
+        # switch is read-only until prefer() invalidates the generation. Do
+        # not wait behind a slow scan. A pending manual request also takes
+        # priority over a periodic read of an already known path.
+        if 'exitip_auto' in self.jobs or ('paths' in self.jobs and not strict and not self.exit_request):return
         import exitip
         self.exit_auto_key=key
         self.exit_auto_generation+=1
         generation=self.exit_auto_generation
-        info=dict(running=True,healthy=True)
+        self.exit_id=self.exit_request or secrets.token_hex(8)
+        self.exit_request=None
+        info=dict(running=True,healthy=bool(self.state.get('healthy')))
+        if strict:info['strict_probe']=True
         self.exit_retry_at=0
-        self.state['exit_ip']=dict(pending=True,stamp=int(time.time()),failures=self.exit_failures)
+        self.state['exit_ip']=dict(pending=True,check_id=self.exit_id,stamp=int(time.time()),failures=self.exit_failures)
         def query():
             try:result=exitip.lookup(True,info)
-            except Exception:result=dict(ok=False,message='自动出口检测未完成')
+            except Exception:result=dict(ok=False,message='代理出口检测未完成')
             return generation,key,result
         self.job('exitip_auto',query)
 
     def finish_auto_exit(self,value,error):
+        gate=self.strict_gate()
+        route=self.strict_route() if gate is not None else auto_exit_route(self.state)
         if error:
-            if self.exit_auto_key is not None and self.exit_auto_key==auto_exit_route(self.state) and self.state.get('healthy'):
-                self.schedule_exit_retry(dict(ok=False,message='自动出口检测未完成'))
+            if route and route==self.exit_auto_key and (gate is not None or self.state.get('healthy')):
+                self.schedule_exit_retry(dict(ok=False,message='代理出口检测未完成'))
             return
         if not value:return
         generation,key,result=value
-        if generation!=self.exit_auto_generation or key!=self.exit_auto_key or key!=auto_exit_route(self.state) or not self.state.get('healthy'):
-            return
-        gate=self.strict_gate()
+        if generation!=self.exit_auto_generation or key!=self.exit_auto_key or key!=route:return
         if gate is not None:
+            if not gate.fresh(route,self.strict_period()+12):gate.invalidate()
             gate.observe(key,result)
-            if not gate.current:result=dict(ok=False,message='公网出口未能确认，保持严格锁定')
-            self.strict_status()
+            if result.get('ok') and not gate.current:result=dict(ok=False,message='查询未返回有效公网地址，保持锁定')
+        elif not self.state.get('healthy'):return
         if result.get('ok'):
+            address=(result.get('geo') or {}).get('ip')
+            if self.info_address!=address:
+                self.info_address=address
+                self.info_epoch+=1
+                self.state.pop('ipinfo',None)
             self.exit_retry_at=time.monotonic()+self.strict_period() if gate is not None else 0
             self.exit_failures=0
-            self.state['exit_ip']=dict(result,stamp=result.get('stamp',int(time.time())))
+            self.state['exit_ip']=dict(result,check_id=self.exit_id,stamp=result.get('stamp',int(time.time())))
+            if gate is not None:self.strict_status()
         else:self.schedule_exit_retry(result)
 
     def schedule_exit_retry(self,result):
         self.exit_failures+=1
+        self.state.pop('ipinfo',None)
+        self.info_epoch+=1
         gate=self.strict_gate()
         if gate is not None:
-            gate.invalidate('公网出口检测失败，保持锁定');self.strict_status()
-        delay=self.strict_period() if gate is not None else observability.retry_seconds(self.main)
+            gate.invalidate('公网出口检测失败，保持锁定')
+        delay=self.strict_period() if gate is not None else (
+            observability.retry_seconds(self.main) if flag(self.main,'auto_exitip',True) else 0)
         self.exit_retry_at=time.monotonic()+delay if delay else 0
-        self.state['exit_ip']=dict(result,stamp=int(time.time()),failures=self.exit_failures,
+        self.state['exit_ip']=dict(result,check_id=self.exit_id,stamp=int(time.time()),failures=self.exit_failures,
             retry_at=int(time.time())+delay if delay else None,retry_seconds=delay)
+        if gate is not None:self.strict_status()
+
+    def info_target(self):
+        x=self.state.get('exit_ip') or {}
+        if not self.state.get('running') or self.exit_wait_paths or not x.get('ok'):return None
+        ip=exit_guard.public_ip((x.get('geo') or {}).get('ip'))
+        key=auto_exit_route(self.state)
+        if not ip or not key or key!=self.exit_auto_key:return None
+        if self.strict is not None and self.strict.current!=ip:return None
+        return (self.info_epoch,key,ip)
+
+    def auto_ipinfo(self):
+        # Share one bounded in-memory result across LuCI and all monitor windows.
+        # Neither coordinates nor availability participate in the release decision.
+        if not flag(self.main,'ipinfo_enabled',True):
+            self.state['ipinfo']={'disabled':True}
+            self.info_cache=None
+            return
+        if (self.state.get('exit_ip') or {}).get('pending'):return
+        target=self.info_target()
+        if not target:
+            self.state.pop('ipinfo',None)
+            return
+        now=time.monotonic()
+        if self.info_cache and self.info_cache[0]==target and now<self.info_cache[1]:
+            self.state['ipinfo']=self.info_cache[2]
+            return
+        if now<self.info_limited_until:
+            self.state['ipinfo']=dict(ok=False,message='IPinfo 查询已限流，稍后自动重试')
+            return
+        self.state['ipinfo']={'pending':True}
+        if not self.state.get('healthy') or self.need_close or 'ipinfo' in self.jobs:return
+        if self.single_session() and any(job in self.jobs for job in ('switch','test','health','exitip_auto')):return
+        import exitip
+        def fetch():
+            try:return target,exitip.ipinfo(target[-1])
+            except Exception:return target,dict(ok=False,message='IPinfo 查询未完成')
+        self.job('ipinfo',fetch)
+
+    def finish_ipinfo(self,value,error):
+        if error or not value:return
+        target,data=value
+        if (target!=self.info_target() or not flag(self.main,'ipinfo_enabled',True)
+                or data.get('ok') and data.get('ip')!=target[-1]):return
+        ttl=3600 if data.get('ok') or data.get('limited') else 300
+        expiry=time.monotonic()+ttl
+        if data.get('limited'):self.info_limited_until=expiry
+        self.info_cache=(target,expiry,data)
+        self.state['ipinfo']=data
+
+    def start_paths(self,now):
+        import monitor
+        if 'paths' in self.jobs:return
+        self.next_paths=now+10
+        self.path_job_epoch=self.path_epoch
+        self.job('paths',monitor.paths,self.token,self.config,self.labels)
 
     def tick(self):
         import monitor
         now=time.monotonic()
         request=RUN/'exit-confirm.json'
-        if (RUN/'exit-recheck').exists():
-            (RUN/'exit-recheck').unlink(missing_ok=True)
-            if self.strict_gate() is not None:
-                self.clear_auto_exit();self.strict_lock()
-            else:self.clear_auto_exit()
-        for cmd in ('reload','refresh','probe'):
+        self.request_exit()
+        for cmd in ('restart-core','reload','refresh','probe'):
             f=RUN/cmd
             if not f.exists():continue
             f.unlink(missing_ok=True)
-            if cmd=='reload':
+            if cmd=='restart-core':
+                (RUN/'reload').unlink(missing_ok=True)
+                self.reload(force=True)
+            elif cmd=='reload':
                 self.reload()
             elif cmd=='refresh':
                 if 'config' not in self.jobs:self.load(True)
@@ -768,9 +1049,12 @@ class Supervisor:
                 self.state['probe']=dict(result,running=True);continue
             self.jobs.pop(name,None)
             self.result(name,result,error)
-        if request.exists():
+        if request.exists() and not any(k in self.jobs for k in ('exitip_auto','config')):
             token=read(request);request.unlink(missing_ok=True)
-            if self.strict_confirm(token):self.next_health=0
+            if self.strict_confirm(token):
+                self.next_health=0
+            else:self.state['message']='确认已失效，请核对当前出口地址'
+            self.next_sample=0
         if 'config' in self.jobs and now-self.jobs['config']>180:
             raise ConfigError('更新超时，将重试')
         if now>=self.next_update and 'config' not in self.jobs:
@@ -807,16 +1091,15 @@ class Supervisor:
             else:
                 self.next_boot=now+60
                 self.state.setdefault('bootstrap',{}).update(message='当前节点为 IP 地址或无可检测域名')
-        if now>=self.next_health and 'health' not in self.jobs:
+        if (now>=self.next_health and 'health' not in self.jobs and not self.need_close
+                and not (self.single_session() and ('exitip_auto' in self.jobs or 'ipinfo' in self.jobs))):
             self.dns_sample_epoch=self.dns_quality.epoch
             self.latency_job_epoch=self.latency_epoch
             self.job('health',monitor.probe,self.main.get('test_url') or DEFAULT_TEST,
                      self.main.get('dns_test_host') or 'example.org',timeout,self.main.get('test_fallback',''))
         if now-self.jobs.get('health',now)>3*timeout+6:
             raise ConfigError('连通检测超时')
-        if now>=self.next_paths:
-            self.next_paths=now+10
-            self.job('paths',monitor.paths,self.token,self.config,self.labels)
+        if now>=self.next_paths:self.start_paths(now)
         snap=None
         try:
             snap=monitor.api(self.token,'/connections',timeout=1.5)
@@ -828,15 +1111,16 @@ class Supervisor:
                 if snap is None:raise OSError()
                 self.state['capacity']=self.capacity.sample(snap,self.state.get('groups',[]),self.measured,
                       now,self.prefer,self.state.get('healthy') and now-self.paths_at<25 and 'paths' not in self.jobs)
-                if self.next_paths==0:
-                    self.next_paths=now+10
-                    self.job('paths',monitor.paths,self.token,self.config,self.labels)
+                if self.next_paths==0:self.start_paths(now)
             except Exception:self.state['capacity']=self.capacity.unavailable()
         if now>=self.next_region:
             self.next_region=now+15
             try:self.state['regional']=regional.status(self.main,self.config,RUN)
             except (OSError,ValueError):self.state['regional']=dict(message='区域规则状态暂不可用')
-        if self.switcher and not any(x in self.jobs for x in ('switch','test','config')):
+        self.auto_exit()
+        self.auto_ipinfo()
+        if (self.switcher and not any(x in self.jobs for x in ('switch','test','config'))
+                and not (self.single_session() and ('exitip_auto' in self.jobs or 'health' in self.jobs or 'ipinfo' in self.jobs))):
             cap=self.state.get('capacity',{}) if self.state.get('healthy') else {'unknown':True}
             task=self.switcher.schedule(now,cap)
             if task:
@@ -846,12 +1130,12 @@ class Supervisor:
                     if caps:workers=max(1,min(workers,min(caps)-self.capacity.reserve-1))
                     if self.capacity.quiet:workers=1
                 serial=self.serial
+                self.switch_owner=self.switcher
                 self.job('switch',self.switcher.run,self.token,task,workers,lambda:self.serial!=serial or STOP.is_set())
                 self.state['switching']=self.switcher.status()
         if (flag(self.main,'stream') and flag(self.main,'stream_check') and now>=self.next_media
                 and self.state.get('healthy') and not (self.capacity and self.capacity.quiet)):
             self.job('media',monitor.media_test,self.token,self.config,self.delay)
-        self.auto_exit()
         # Approval or a fresh matching result can unlock only after health and path checks.
         if self.strict_gate() is not None and self.strict_status() and self.state.get('healthy') and self.mode!='live':
             firewall.apply(self.main,'live');self.mode='live'
@@ -891,6 +1175,9 @@ def diagnostic_route(info):
     return (info.get('diagnostic_run'),info.get('running'),info.get('healthy'),
             [(g.get('name'),g.get('id'),g.get('now'),g.get('resource_id')) for g in info.get('groups',[])])
 
+def dns_route(info):
+    return diagnostic_route(dict(info,groups=[g for g in info.get('groups',[]) if g.get('name')!='MEDIA']))
+
 def action(cmd):
     if cmd=='standalone_probe':
         import standalone
@@ -920,8 +1207,8 @@ def action(cmd):
                 result['repeat']={k:again[k] for k in ('ok','ms','message') if k in again}
             result['resolver']=dnsdiag.observe_resolver(2.5)
         # A concurrent restart or observed route change invalidates the result.
-        if not busy() or diagnostic_route(info)!=diagnostic_route(json.loads(read(STATUS,'{}'))):
-            return dict(ok=False,changed=True,message='检测期间线路已变化，请重测')
+        if not busy() or dns_route(info)!=dns_route(json.loads(read(STATUS,'{}'))):
+            return dict(ok=False,changed=True,message='检测期间普通线路已变化，等待自动复检')
         result.update(domain=name,upstreams=[x.split('?')[0] for x in dns.get('nameserver',[])],
                       scope='本机核心 DNS 监听；可能命中缓存')
         return result
@@ -945,15 +1232,19 @@ def action(cmd):
         atomic(RUN/'exit-confirm.json',token)
         return dict(ok=True,message='已提交本次出口确认，等待后台核验与放行')
     if cmd=='exitip':
-        import exitip
         before=json.loads(read(STATUS,'{}'))
-        if busy() and before.get('strict_exit',{}).get('enabled'):
-            (RUN/'exit-recheck').touch()
-            return dict(ok=False,pending=True,message='已提交严格出口重新检测，等待后台结果')
-        result=exitip.lookup(busy(),before)
-        if result.get('ok') and (not busy() or diagnostic_route(before)!=diagnostic_route(json.loads(read(STATUS,'{}')))):
-            return dict(ok=False,changed=True,message='检测期间线路已变化，请重测')
-        return result
+        if not busy() or not before.get('running'):
+            return dict(ok=False,message='代理核心未运行，未发起查询')
+        if not before.get('healthy') and not (before.get('strict_exit') or {}).get('enabled'):
+            return dict(ok=False,message='等待代理链路就绪')
+        last=before.get('exit_ip') or {}
+        if last.get('pending') and last.get('check_id'):
+            return dict(ok=True,pending=True,check_id=last['check_id'],message='正在检测出口，将使用本次结果')
+        # All clicks on one published sample share an ID even before the next tick.
+        seed=json.dumps([before.get('diagnostic_run'),last.get('check_id'),before.get('groups') and auto_exit_route(before)])
+        request=dict(check_id=hashlib.sha256(seed.encode()).hexdigest()[:16],previous_id=last.get('check_id'))
+        atomic(RUN/'exit-recheck',json.dumps(request))
+        return dict(request,ok=True,pending=True,message='已提交出口检测，等待后台结果')
     if cmd=='status':
         import protection
         info=json.loads(read(STATUS,'{}'))
@@ -1004,7 +1295,7 @@ def action(cmd):
             message='核心已停，断网保护保留，请在面板确认 LAN 绑定' if guard else '已停用核心'
         return dict(ok=ok,message=message if ok else '系统服务命令失败，返回码 %d。请查看 logread -e iproxy'%p.returncode)
     if cmd in ('refresh','probe','reload'):
-        if cmd!='reload' and not busy():return dict(ok=False,message='请先启用服务并保存应用')
+        if not busy():return dict(ok=False,message='请先启用服务并保存应用')
         (RUN/cmd).touch()
         return dict(ok=True,message='已提交任务，结果会在面板自动刷新')
     raise ValueError()
@@ -1022,6 +1313,9 @@ def main(args):
     elif args=='prefetch':
         signal.alarm(165)
         sync_worker()
+    elif args in ('notify','force-restart'):
+        if not busy():raise SystemExit(1)
+        (RUN/('reload' if args=='notify' else 'restart-core')).touch()
     elif args=='arm':
         if not busy():
             firewall.apply(main_config(),'lock')

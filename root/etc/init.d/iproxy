@@ -49,15 +49,18 @@ service_triggers() {
 }
 reload_service() {
     if [ "$(uci -q get iproxy.main.enabled)" = 1 ]; then
-        start
-        /usr/bin/python3 -B "$APP" reload
+        /usr/bin/python3 -B "$APP" notify || start
     else
         stop_if_registered || return 1
         start
     fi
 }
 restart() {
-    reload_service
+    if [ "$(uci -q get iproxy.main.enabled)" = 1 ]; then
+        /usr/bin/python3 -B "$APP" force-restart || start
+    else
+        reload_service
+    fi
 }
 not_registered() {
     # A failed ubus query is not proof that a service is absent.

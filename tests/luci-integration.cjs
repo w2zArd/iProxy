@@ -98,8 +98,20 @@ const st={
   total_nodes:nodes.length,alive_nodes:nodes.filter(n=>n.alive).length,
   metrics:{connect_ms:64,tls_ms:76,ttfb_ms:207,jitter_ms:8,failures:0,window:{count:12,p50_ms:202.5,p95_ms:226.7,spread_ms:24.2,wait_ms:67,fallback:false}}
 };
-const geo={ip:'203.0.113.18',country:'Japan',country_code:'JP',region:'Tokyo',city:'Tokyo',isp:'Example Fiber',asn:64512};
+const geo={ip:'203.0.113.18',country:'United States',country_code:'US',region:'New York',city:'Brooklyn',isp:'Example Fiber',asn:64512};
 const writes=[],calls=[];
+let exitSequence=0;
+function completeExit(){
+  const check_id=String(++exitSequence),stamp=Math.floor(Date.now()/1000);
+  st.exit_ip={ok:true,check_id,geo:structuredClone(geo),stamp,ms:207};
+  st.ipinfo=cfg.main.ipinfo_enabled==='0'?{disabled:true}:{ok:true,ip:geo.ip,city:'Brooklyn',region:'New York',country:'US',
+      hostname:'nyc.example.org',org:'AS64512 Example Fiber',postal:'11216',timezone:'America/New_York',lat:40.6794,lon:-73.9496,stamp};
+  if(st.strict_exit?.enabled){
+    const approved=st.strict_exit.approved,blocked=approved!==geo.ip;
+    st.strict_exit={enabled:true,blocked,approved,current:geo.ip,stamp,challenge:blocked?check_id.padStart(32,'0'):null,reason:blocked?'请核对本次出口地址':'出口与已确认地址一致'};
+  }
+  return check_id;
+}
 let sample=0, uploadTotal=248796424, downloadTotal=6100481057, nextSection=0;
 function traffic() {
   const x=sample++;
@@ -157,9 +169,12 @@ function reply(req) {
         paths:{[n.role]:{delay:n.delay,alive:n.alive,history:n.history}}}));
       result={nodes:entries,total:nodes.length,offset,version:'c1e811fd0f3c9d1a67a5'};
     } else if (method==='interfaces') result={ok:true,interfaces:[{name:'br-lan',kind:'bridge',up:true,ipv4:['192.168.0.2/24']},{name:'eth0',kind:'ether',up:true,ipv4:['192.168.0.2/24']},{name:'pppoe-wan',kind:'ppp',up:false,ipv4:[]}]};
-    else if (method==='exitconfirm') { if(st.strict_exit?.challenge===args.challenge&&st.strict_exit?.current){st.strict_exit={...st.strict_exit,blocked:false,approved:st.strict_exit.current,challenge:null,reason:'本次出口已手动确认'};result={ok:true,message:'模拟确认成功'};}else result={ok:false,message:'模拟确认已过期'}; }
-    else if (method==='exitip') result={ok:true,geo,stamp:now,ms:207};
-    else if (method==='selfreport') result={ok:true,ip:geo.ip,vpn:false,proxy:false,tor:false,hosting:false,zone:'Asia/Tokyo',stamp:now,run:st.diagnostic_run};
+    else if (method==='exitconfirm') { if(st.strict_exit?.challenge===args.challenge&&st.strict_exit?.current){st.strict_exit={...st.strict_exit,blocked:!st.healthy,approved:st.strict_exit.current,challenge:null,reason:'本次出口已手动确认'};result={ok:true,message:'模拟确认成功'};}else result={ok:false,message:'模拟确认已过期'}; }
+    else if (method==='exitip') {
+      const previous_id=st.exit_ip?.check_id;
+      result={ok:true,pending:true,previous_id,check_id:completeExit()};
+    }
+    else if (method==='selfreport') result={ok:true,ip:geo.ip,vpn:false,proxy:false,tor:false,hosting:false,zone:'America/New_York',stamp:now,run:st.diagnostic_run};
     else if (method==='stack') result={ok:true,ip:geo.ip,os:'Linux',mss:1300,stamp:now,run:st.diagnostic_run};
     else if (method==='timing') result={ok:true,ip:geo.ip,tcp:15,tls:221,suspected:true,mss:1300,stamp:now,run:st.diagnostic_run};
     else if (method==='dnscheck') result={ok:st.healthy,message:st.healthy?'DNS 返回有效 A 记录':'DNS 检测失败',ms:68,stamp:now,domain:'example.org',answers:st.healthy?['203.0.113.80']:[],upstreams:['https://1.1.1.1/dns-query#POST'],resolver:st.healthy?{ok:true,answers:['198.51.100.40'],source:'Akamai'}:{ok:false,message:'未检测'}};
@@ -202,7 +217,7 @@ function reply(req) {
 }
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROME});
-  const page=await browser.newPage({viewport:{width:1280,height:1060},locale:'zh-CN',timezoneId:'Asia/Tokyo',serviceWorkers:'block',
+  const page=await browser.newPage({viewport:{width:1280,height:1060},locale:'zh-CN',timezoneId:'America/New_York',serviceWorkers:'block',
     userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'});
   await page.addInitScript(()=>{
     Object.defineProperty(navigator,'platform',{value:'MacIntel'});
@@ -268,7 +283,7 @@ async function run(){
     assert.equal(await page.locator('[role=progressbar]').last().getAttribute('aria-valuenow'),'59.5');
     assert.equal(calls.filter(c=>c.method==='exitip').length,0);
     await get('检测 IP / DNS').click();
-    await page.locator('.ip-addr').last().waitFor();
+    await page.locator('.ip-addr').nth(1).waitFor();
     assert.equal(await page.locator('.ip-addr').count(),2);
     const probes=['selfreport','stack','timing'];
     const probeCalls=()=>calls.filter(c=>c.object==='iproxy'&&probes.includes(c.method)).map(c=>c.method);
@@ -327,6 +342,8 @@ async function run(){
     assert.equal(await ctrl('main_id').inputValue(),nodes[4].id);
     assert.equal(writes.length,0);
     await save();
+    assert.equal(calls.filter(c=>c.object==='iproxy'&&c.method==='reload').length,1);
+    assert(!calls.some(c=>c.object==='iproxy'&&c.method==='restart'));
     assert.equal(committed.main.post_id,nodes[17].id);
     assert.equal(committed.main.main_id,nodes[4].id);
     assert.equal(committed.def.password,'hidden');
@@ -471,7 +488,7 @@ async function run(){
     assert((await page.locator('.ip-head').innerText()).includes('保护已锁定'));
     assert.equal(await score.count(),0);
     assert(await get('开始伪装检测').isDisabled());
-    assert((await page.locator('.ip-public').innerText()).includes('重新检测'));
+    assert(!(await page.locator('.ip-public').innerText()).includes('线路已变化，请重新检测'));
     const ipCalls=calls.filter(c=>c.method==='exitip').length;
     await get('检测 IP / DNS').click();await page.getByText('链路未就绪，未发起查询').waitFor();
     assert.equal(calls.filter(c=>c.method==='exitip').length,ipCalls);

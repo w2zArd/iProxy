@@ -1,5 +1,5 @@
 """Check auto exit lookup scheduling, health invalidation and admin manual lookup."""
-import json,sys,unittest
+import json,sys,unittest,tempfile
 from pathlib import Path
 from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'root/usr/libexec/iproxy'))
@@ -21,7 +21,7 @@ class AutoExit(unittest.TestCase):
     def test_once_per_healthy_route(self):
         self.s.auto_exit();self.assertTrue(self.s.state['exit_ip']['pending']);self.collect()
         for _ in range(20):self.s.auto_exit()
-        self.s.job.assert_called_once();self.assertEqual(self.s.state['exit_ip'],self.reply)
+        self.s.job.assert_called_once();self.assertEqual(self.s.state['exit_ip'],dict(self.reply,check_id=self.s.exit_id))
     def test_media_changes_are_not_ordinary_route_changes(self):
         self.s.auto_exit();self.collect();self.s.state['groups'].append({'name':'MEDIA','now':'v'})
         self.s.auto_exit();self.s.job.assert_called_once()
@@ -45,10 +45,19 @@ class AutoExit(unittest.TestCase):
         self.s.auto_exit();self.reply={'ok':False,'message':'failed','stamp':124};self.collect()
         self.s.auto_exit();self.s.job.assert_called_once();self.assertFalse(self.s.state['exit_ip']['ok'])
     def test_manual_lookup_discards_path_change(self):
-        state=self.s.state
-        final=dict(state,groups=[{'name':'MAIN','now':'changed'}])
-        with patch.object(service,'busy',return_value=True),patch.object(service,'read',side_effect=[json.dumps(state),json.dumps(final)]),patch.object(exitip,'lookup',return_value=self.reply):
+        self.s.main['auto_exitip']='0'
+        with tempfile.TemporaryDirectory() as td,patch.object(service,'RUN',Path(td)),patch.object(service,'busy',return_value=True),patch.object(service,'STATUS',Path(td)/'status.json'),patch.object(exitip,'lookup',return_value=self.reply) as query:
+            service.save_state(self.s.state)
             out=service.action('exitip')
-        self.assertTrue(out['changed']);self.assertNotIn('geo',out)
+            self.assertTrue(out['ok'] and out['pending'])
+            query.assert_not_called()
+            self.s.request_exit();self.s.auto_exit()
+            self.assertEqual(self.s.state['exit_ip']['check_id'],out['check_id'])
+            response=self.s.job.call_args.args[1]()
+            self.s.state['groups'][1]['now']='changed'
+            self.s.finish_auto_exit(response,None)
+            self.s.auto_exit()
+            self.assertNotIn('exit_ip',self.s.state)
+            self.s.job.assert_called_once()
 
 if __name__=='__main__':unittest.main()

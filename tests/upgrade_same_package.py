@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import tarfile
 
-BASE_HASH = "6e929851986461985a704e09f93b0842cf1c590e5d58b3df5470b97ce2424656"
+BASE_HASH = "a9edf05af601d8f7ba0282d31e80531b843af57e787df065d4c114bd038b190f"
 PACKAGE = "luci-app-iproxy"
 CONF = "etc/config/iproxy"
 CORE = "usr/libexec/iproxy/mihomo"
@@ -39,8 +39,8 @@ def files(compressed):
 def read_package(path, version):
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if version == "2.2.2-r1":
-        assert digest == BASE_HASH, "Expected the original distributed 2.2.2-r1 archive"
+    if version == "2.2.3-r1":
+        assert digest == BASE_HASH, "Expected the original distributed 2.2.3-r1 archive"
     bundle = files(raw)
     assert bundle["debian-binary"][0] == b"2.0\n"
     control = files(bundle["control.tar.gz"][0])
@@ -87,7 +87,7 @@ def settings_fixture(old, new):
     custom += (b"\toption post_id '00000000000000000000000000000001'\n"
                b"\tlist bypass_domains 'example.test'\n"
                b"config source 'feed'\n\toption url 'https://example.test/sub'\n")
-    saved = {CONF: (custom, 0o600), CACHED: (b'{"node_schema":5,"nodes":[]}', 0o600)}
+    saved = {'etc/iproxy/approved-exit.json':(b'{"ip":"8.8.8.8"}',0o600), CONF: (custom, 0o600), CACHED: (b'{"node_schema":5,"nodes":[]}', 0o600)}
     overlay = {**old, **saved}
     assert custom != old[CONF][0]
     overlay.update({key: value for key,value in new.items() if key != CONF})
@@ -102,26 +102,27 @@ def main():
     parser.add_argument("old",type=Path)
     parser.add_argument("new",type=Path)
     args = parser.parse_args()
-    before, oldctl, old = read_package(args.old,"2.2.2-r1")
-    after, newctl, new = read_package(args.new,"2.2.3-r1")
+    before, oldctl, old = read_package(args.old,"2.2.3-r1")
+    after, newctl, new = read_package(args.new,"2.2.4-r1")
     for key in ("Depends","Conflicts","Provides","Replaces","License"):
         assert before[key] == after[key], key
     assert old.keys() <= new.keys(), old.keys()-new.keys()
     assert oldctl.keys() == newctl.keys()
     for name in ("postinst","prerm"):
         assert oldctl[name] == newctl[name] and newctl[name][1] == 0o755, name
-    for name in (CORE, MENU, "www/luci-static/resources/iproxy/privacy.js", "usr/libexec/iproxy/dnsquality.py", "usr/share/iproxy/LICENSE", "usr/share/iproxy/LICENSES/GPL-3.0.txt"):
+    for name in (CONF, CORE, MENU, "usr/libexec/iproxy/firewall.py", "www/luci-static/resources/iproxy/privacy.js", "usr/libexec/iproxy/dnsquality.py", "usr/share/iproxy/LICENSE", "usr/share/iproxy/LICENSES/GPL-3.0.txt"):
         assert old[name] == new[name], name
+    assert oldctl['postrm'][0].replace(b'probe reload refresh',b'probe reload restart-core refresh')==newctl['postrm'][0]
     old_rpc, old_write = methods(old)
     new_rpc, new_write = methods(new)
-    assert len(old_rpc)==15 and all(new_rpc[k]==v for k,v in old_rpc.items())
-    assert set(new_rpc)-set(old_rpc)=={"interfaces","exitconfirm"}
-    assert new_write-old_write=={"exitconfirm"}
-    assert new.keys()-old.keys()=={"usr/libexec/iproxy/observability.py","usr/libexec/iproxy/exit_guard.py"}
+    assert len(old_rpc)==17 and all(new_rpc[k]==v for k,v in old_rpc.items())
+    assert set(new_rpc)-set(old_rpc)=={"reload"}
+    assert new_write-old_write=={"reload"} and "exitconfirm" in new_write
+    assert new.keys()-old.keys()=={"usr/libexec/iproxy/hotapply.py"}
     assert b"option strict_exit '0'" in new[CONF][0]
     settings_fixture(old,new)
-    print("PASS same package, schema, core, license, dependencies and existing interfaces; strict approval admin-only")
-    print("PASS simulated overlay retained modified UCI and cache; no opkg or kernel executed")
+    print("PASS same package, schema, core, license, dependencies and existing interfaces; strict approval and reload admin-only")
+    print("PASS simulated overlay retained modified UCI, approved IP and cache; no opkg or kernel executed")
     print("Changed installed files:",sorted(k for k in old if old[k]!=new[k]))
 
 

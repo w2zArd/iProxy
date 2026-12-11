@@ -18,7 +18,7 @@ if [ -z "$IPKG_INSTROOT" ]; then
                 cd /var/run/iproxy || exit 0
                 rm -f status.json core.log config.yaml core.pid cache.db measurements.json \
                     standalone.json standalone-results.json sync.json sync.lock standalone.lock \
-                    supervisor.lock cache.lock probe reload refresh switch-history.json exit-confirm.json exit-recheck cn.mrs cn-site.mrs \
+                    supervisor.lock cache.lock probe reload restart-core refresh switch-history.json exit-confirm.json exit-recheck cn.mrs cn-site.mrs \
                     hk.mrs tw.mrs sg.mrs jp.mrs us.mrs
             )
             rmdir /var/run/iproxy 2>/dev/null || true

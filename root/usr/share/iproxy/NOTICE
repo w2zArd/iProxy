@@ -1,4 +1,4 @@
-iProxy 2.2.3-r1 for x86_64. Original iProxy code and documentation: MIT.
+iProxy 2.2.4-r1 for x86_64. Original iProxy code and documentation: MIT.
 The plugin is independent of OpenClash and invokes the bundled Mihomo executable as a separate process.
 Third-party components and data retain their original licenses. See LICENSES/GPL-3.0.txt; MIT does not replace those licenses.
 Bundled unmodified Mihomo v1.19.34, copyright MetaCubeX and contributors.

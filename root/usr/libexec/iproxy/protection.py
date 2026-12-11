@@ -97,7 +97,7 @@ def cleanup(protected):
             firewall._route_cleanup()
         else:
             firewall.apply({},'off')
-        for name in ('status.json','config.yaml','measurements.json','probe','refresh','reload'):
+        for name in ('status.json','config.yaml','measurements.json','probe','refresh','reload','restart-core','exit-recheck','exit-confirm.json'):
             (service.RUN/name).unlink(missing_ok=True)
 
 

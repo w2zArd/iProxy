@@ -77,6 +77,26 @@ return baseclass.extend({css:`
 .ip-address .ip-muted{overflow-wrap:anywhere}
 .ip-place{display:flex;gap:7px;align-items:center;font-size:13px;flex-wrap:wrap}
 .ip-place .ip-pill{padding:1px 6px;font-size:11px}
+.ip-geo-row,.ip-geo-note{grid-column:1/-1}
+.ip-address.ip-geo-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ip-geo-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.ip-address.ip-info-card{align-content:space-between;gap:7px}
+.ip-info-place{font-size:17px;font-weight:650;line-height:1.4;overflow-wrap:anywhere;margin-block:2px}
+.ip-info-field{display:grid;grid-template-columns:78px minmax(0,1fr);font-size:13px;gap:6px;align-items:baseline;overflow-wrap:anywhere}
+.ip-info-field+.ip-info-field{border-top:1px solid #293949;padding-top:6px}
+.ip-geo-map,.ip-map-empty{border-radius:10px;border:1px solid var(--line);overflow:hidden;display:grid;grid-template-rows:1fr auto}
+.ip-address.ip-map-empty{align-content:center;justify-items:center;color:var(--muted);font-size:13px;min-height:92px}
+.ip-map-layer{min-height:208px;position:relative;background:#e3eef6;isolation:isolate}
+.ip-map-layer.ip-map-start{display:grid;align-content:center;justify-items:center;text-align:center;gap:12px;padding:20px;background:radial-gradient(ellipse at 50% 110%,#19413f,#14212c 75%)}
+.ip-map-start .ip-muted{max-width:270px}
+.ip-map-layer>.ip-map-frame{position:absolute;inset:0;width:100%;height:100%;display:block;border:0;margin:0;color-scheme:light}
+.ip-shell .ip-map-google,.ip-shell .ip-map-credit{position:absolute;background:white;text-decoration:none;line-height:1.4}
+.ip-shell .ip-map-google{top:10px;left:52px;display:inline-flex;align-items:center;gap:5px;padding:9px 11px;color:#1466c8;font-size:13px;font-weight:600;border-radius:3px;box-shadow:0 1px 5px #1b426c40;max-width:calc(100% - 62px)}
+.ip-shell .ip-map-google .ip-icon{width:14px;height:14px;stroke-width:2}
+.ip-shell a.ip-map-google:hover,.ip-shell a.ip-map-credit:hover{text-decoration:underline}
+.ip-shell .ip-map-credit{bottom:0;left:0;opacity:.93;font-size:10px;padding:2px 5px;color:#315274}
+.ip-coordinates{background:white;color:#172a40;text-align:center;font-size:15px;font-weight:700;letter-spacing:.15px;padding:8px 5px;line-height:1.5}
+@media(max-width:670px){.ip-geo-row{grid-template-columns:minmax(0,1fr);gap:8px}.ip-map-layer{min-height:195px}.ip-info-field{grid-template-columns:70px minmax(0,1fr)}}
 .ip-ipfoot{margin:10px 0 0;display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap}
 .ip-shell .ip-link{color:var(--sky);font-size:12px;text-decoration:none;white-space:nowrap}
 .ip-shell .ip-link:hover{text-decoration:underline}

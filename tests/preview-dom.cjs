@@ -45,7 +45,7 @@ class Node {
 }
 class Option extends Node{constructor(label,value){super('option');this.textContent=label;this.value=String(value)}}
 const root=new Node('body'),ids={};
-for (const id of ['mount','fault','check','reset','example','exampleNote'])root.append(ids[id]=new Node(id==='mount'?'div':'button'));
+for (const id of ['mount','fault','retry','check','reset','example','exampleNote'])root.append(ids[id]=new Node(id==='mount'?'div':'button'));
 const document={body:root,getElementById:i=>ids[i],createTextNode:s=>Object.assign(new Node('#text',null,3),{data:String(s)}),createElement:s=>new Node(s),createElementNS:(ns,s)=>new Node(s,ns),createDocumentFragment:()=>new Node('#fragment',null,11),querySelector:s=>root.querySelector(s)}
 // Drive polls by hand so tests can count active timers and status calls exactly.
 const timers=new Map(),preferences=new Map();let clockHandle;const sampler=()=>[...timers].find(([id])=>id!==clockHandle)?.[1]
@@ -60,6 +60,7 @@ const click=async label=>{let dialog=root.querySelectorAll('dialog').at(-1)||roo
  assert(b,'missing '+label);assert(!b.disabled,label+' disabled');await b.click();await flush()}
 const field=k=>q('[data-option='+k+']')
 const change=(k,v)=>{let i=field(k);assert(i,'missing field '+k);i.value=v;i.fire('change')}
+const count=method=>run("calls.filter(c=>c.object==='iproxy'&&c.method==="+JSON.stringify(method)+").length")
 const statusCount=()=>run("calls.filter(c=>c.object==='iproxy'&&c.method==='status').length")
 async function checkSample(seconds){
  const input=q('.ip-sample-select')
@@ -85,6 +86,7 @@ async function miniWindows(){
  assert.match(out.textContent,/一致性 60%/)
  assert(out.textContent.includes(run('geo.ip')))
  await click('隐藏 IP');assert(!out.textContent.includes(run('geo.ip')))
+ assert(!q('.ip-geo-map'));assert.doesNotMatch(q('.ip-public').textContent,/40\.6794|73\.9496|nyc\.example|Brooklyn|New York/)
  await click('显示 IP');assert(out.textContent.includes(run('geo.ip')))
  await click('收起实时流量')
  assert(flow.classList.contains('ip-folded')&&flow.querySelector('.ip-mini-body').hidden)
@@ -118,13 +120,48 @@ async function miniWindows(){
  assert.equal(root.querySelectorAll('.ip-mini').length,1)
  assert.equal(out,q('.ip-mini-exit'))
 }
+// Instantiate the unmodified map code separately. Our DOM never navigates frames.
+function mapChecks(){
+ const file=require('node:path').resolve(__dirname,'../root/www/luci-static/resources/view/iproxy.js')
+ const view=fs.readFileSync(file,'utf8').replace('return view.extend({',
+   'paintIPs=function(a){patchDisplay(a.slot,geoCards(a))};return {draw:paintIPs};return view.extend({')
+ const {draw}=new Function('rpc',view)({declare:()=>()=>{throw Error('unexpected RPC')}})
+ const st=run('structuredClone(st)'),ip=st.ipinfo.ip,slot=new Node('div')
+ const app={signature:'first',slot,st,cfg:{main:{}},ips:[null,st.exit_ip]}
+ const layer=()=>slot.querySelector('iframe'),load=()=>slot.querySelector('button').click()
+ draw(app);assert(!layer());assert.match(slot.textContent,/加载地图/)
+ load();const frame=layer();assert(frame)
+ assert.equal(frame.getAttribute('referrerpolicy'),'no-referrer');assert(frame.hasAttribute('sandbox'))
+ const osm=new URL(frame.getAttribute('src')),google=new URL(slot.querySelector('.ip-map-google').getAttribute('href'))
+ assert.equal(osm.origin,'https://www.openstreetmap.org');assert.equal(osm.searchParams.get('marker'),'40.6794,-73.9496')
+ assert.equal(google.origin,'https://www.google.com');assert.equal(google.searchParams.get('query'),'40.6794,-73.9496')
+ assert.match(slot.textContent,/OpenStreetMap 贡献者/)
+ st.ipinfo={...st.ipinfo,stamp:st.ipinfo.stamp+1};draw(app);assert.equal(layer(),frame)
+ st.strict_exit={enabled:true,current:ip,approved:ip,blocked:false}
+ st.exit_ip={pending:true};app.ips[1]={pending:true};draw(app);assert.equal(layer(),frame)
+ st.exit_ip=app.ips[1]={ok:true,geo:{ip}};draw(app);assert.equal(layer(),frame)
+ app.signature='second';draw(app);assert(!layer());assert(!app.mapConsent)
+ load();app.hidden=true;draw(app);assert(!layer());assert(!slot.textContent.includes('Brooklyn'))
+ app.hidden=false;draw(app);assert(!layer());load()
+ st.strict_exit.blocked=true;draw(app);assert(!layer());assert(!slot.querySelector('button'))
+ st.strict_exit.blocked=false;draw(app);load();st.ipinfo={...st.ipinfo,ip:'192.0.2.15'}
+ draw(app);assert(!layer());assert(!app.mapConsent);assert(!slot.textContent.includes('Brooklyn'))
+ st.ipinfo={...st.ipinfo,ip,lat:'40.68'};draw(app);assert(!slot.querySelector('button'))
+ st.ipinfo={...st.ipinfo,lat:-2.34,lon:0.5};draw(app);assert.match(slot.textContent,/2\.3400 S, 0\.5000 E/)
+ load();st.ipinfo={disabled:true};draw(app);assert(!layer());assert(!app.mapConsent)
+ console.log('PASS IPinfo map consent, frame identity, same-address refresh, strict gate, hiding, route/IP invalidation, decimal coordinates, provider URLs and disabled state.')
+}
 ;(async()=>{
  await run(src);await flush()
+ assert.match(q('.ip-info-card').textContent,/IPinfo.io.*New York.*Brooklyn.*AS64512.*nyc.example.org.*11216.*America\/New_York/)
+ assert.equal(q('.ip-coordinates').textContent,'40.6794 N, 73.9496 W')
+ assert.match(q('.ip-geo-map').textContent,/在 Google 地图中打开.*离线示意图/);assert(!q('iframe'))
+ mapChecks()
  assert.equal(timers.size,2);clockHandle=[...timers].find(([id,t])=>t.ms===1000)[0];assert.equal(sampler().ms,2000);const oldStatus=statusCount();timers.get(clockHandle).fn();assert.equal(statusCount(),oldStatus)
  assert.equal(preferences.size,0)
  assert.equal(q('.ip-sample-select').value,'2')
  assert.deepEqual(q('.ip-sample-select').querySelectorAll('option').map(n=>n.value),['1','2','5','10','30'])
- assert.match(q('.ip-end').textContent,/2\.2\.3-r1/)
+ assert.match(q('.ip-end').textContent,/2\.2\.4-r1/)
  assert.match(q('.ip-exit-dns').textContent,/198\.51\.100\.40/)
  assert.match(q('.ip-dns-quality').textContent,/P50|P95/);assert.match(q('.ip-dns-quality').textContent,/8.3%/);assert.match(q('.ip-dns-quality').textContent,/缓存命中率未采集/)
  const dnsCard=q('.ip-dns-quality'),dnsPlot=q('.ip-dns-trend');await run('update()');assert.equal(q('.ip-dns-quality'),dnsCard);assert.equal(q('.ip-dns-trend'),dnsPlot)
@@ -149,7 +186,7 @@ async function miniWindows(){
  assert.equal(graph,q('.ip-graph'));assert.match(q('.ip-timing').textContent,/备用检测站/);assert.match(q('.ip-timing').textContent,/18.5 ms/)
  await run("delete st.metrics.window;update()");assert.match(q('.ip-timing').textContent,/等待成功采样/)
  await run("st.metrics.window=orig;update()");await click('关闭')
- await click('运行正常 · 打开 iProxy 总开关设置');assert(field('enabled'));assert(field('auto_exitip'));await click('分流与 DNS')
+ await click('运行正常 · 打开 iProxy 总开关设置');assert(field('enabled'));assert(field('auto_exitip'));assert.equal(field('ipinfo_enabled').getAttribute('aria-checked'),'true');await click('分流与 DNS')
  assert.equal(field('dns_quality_mode').value,'balanced');change('dns_quality_mode','speed');await run('update()');assert.equal(field('dns_quality_mode').value,'speed')
  assert.equal(field('dns_consistency').getAttribute('aria-checked'),'true');await field('dns_consistency').click();assert.equal(field('dns_consistency').getAttribute('aria-checked'),'false')
  await field('dns_optimize').click();assert(!field('dns_quality_mode'));await field('dns_optimize').click();assert.equal(field('dns_quality_mode').value,'speed')
@@ -159,9 +196,12 @@ async function miniWindows(){
  assert.equal(field('post_switch_cooldown').value,'120');await run('update()');assert.equal(field('main_switch_ping').value,'180')
  await click('取消')
  assert(hasScore());assert.equal(probeCalls().length,3)
+ const oldDNS=count('dnscheck'),oldReload=count('reload')
  await click('节点选择');await click('后置落地');await click('大阪 · 住宅 02');await click('保存并应用')
  assert(run("committed.main.post_id===nodes[17].id"));assert(run("writes.length && writes.every(w=>w.config==='iproxy')"))
  await run('update()');assert(!hasScore(),'landing change retained score')
+ assert.equal(count('reload'),oldReload+1);assert.equal(count('restart'),0);assert.equal(count('dnscheck'),oldDNS+1)
+ assert.match(q('.ip-end').textContent,/热重载/);assert.doesNotMatch(q('.ip-public').textContent,/线路已变化，请重新检测/)
  assert.doesNotMatch(q('.ip-mini-exit').textContent,/60%/)
  // A new automatic lookup may legitimately return the same exit address.
  assert(q('.ip-mini-exit').textContent.includes(run('geo.ip')))
@@ -205,6 +245,67 @@ async function miniWindows(){
    assert(q('.ip-privacy').textContent.includes('覆盖 '+coverage+'%'),mode)
    if(mode==='split')assert(q('.ip-privacy').textContent.includes('已排除'))
  }
+ // Strict validation runs before writing UCI. The same test guards picker-only saves.
+ await click('设置');field('strict_exit').click();await click('保存并应用')
+ assert.match(q('.ips-bad').textContent,/流媒体/);await click('流媒体');field('stream').click()
+ await click('保存并应用');assert.match(q('.ips-bad').textContent,/前置.*iProxy 自定义/)
+ assert(!run('committed.main.strict_exit'));await click('取消')
+ assert(run(`(()=>{
+   const plan={strict_exit:'1',main_mode:'auto'},single=[{kind:'node',id:'one'}]
+   const group={kind:'group',type:'load-balance',count:1,id:'group'}
+   return !settings.strictIssue(plan,single)&&!settings.strictIssue({...plan,enabled:'0',stream:'1'},nodes)&&
+     !!settings.strictIssue({...plan,main_mode:'fixed',main_id:'group'},[group])&&
+     !!settings.strictIssue({...plan,main_mode:'fixed',main_id:'group'},[{...group,type:'url-test',count:3}])&&
+     !settings.strictIssue({...plan,main_switch_policy:'custom'},nodes)
+ })()`))
+ const scans=probeCalls().length,initialDNS=count('dnscheck'),beforeExit=count('exitip')
+ run(`window.oldFetch=fetch;window.ipReads=0;fetch=(url,...args)=>{if(url==='offline')ipReads++;return oldFetch(url,...args)}`)
+ ids.retry.click();await flush()
+ assert.match(q('.ip-exit-retry').textContent,/秒后重试/);assert(q('.ip-pcheck').disabled)
+ const sample=q('.ip-sample-select');sample.value='30';sample.fire('change');await flush()
+ await run(`st.healthy=false;update()`)
+ // Simulate a queued check. Keep the old failure for the first poll, then
+ // publish its new result with a distinct check_id even in the same second.
+ run(`mocked=(spec,args)=>{
+   if(spec.method!=='exitip')return origMock(spec,args)
+   const previous=st.exit_ip,locked=st.strict_exit,result=origMock(spec,args)
+   const latest=st.exit_ip,challenge=st.strict_exit
+   st.exit_ip=previous;st.strict_exit=locked
+   window.finish=()=>{st.exit_ip=latest;st.strict_exit=challenge;mocked=origMock}
+   return result
+ }`)
+ await click('检测 IP / DNS')
+ assert(q('[aria-label="检测中"]').disabled);assert(!q('.ip-exit-retry'));assert(!q('.ip-addr'))
+ assert.equal(count('exitip'),beforeExit+1)
+ run('finish()')
+ for(let i=0;i<20&&!q('[aria-label="确认本次放行"]');i++)await new Promise(resolve=>setTimeout(resolve,100))
+ assert(q('[aria-label="确认本次放行"]'),'short poll did not obtain new confirmation')
+ assert.equal(run('ipReads'),0);assert.equal(count('dnscheck'),initialDNS)
+ await click('确认本次放行')
+ assert(!q('[aria-label="确认本次放行"]'));assert.match(q('.ip-state-button').textContent,/锁定/)
+ assert.equal(run('ipReads'),0)
+ await run("st.healthy=true;st.strict_exit.blocked=false;update()");await flush()
+ assert.equal(run('ipReads'),1);assert.equal(count('dnscheck'),initialDNS+1)
+ assert.equal(probeCalls().length,scans)
+ // Reuse an ordinary in-flight probe. A MEDIA-only change cannot cause a recheck.
+ await run("delete st.strict_exit;st.exit_ip={check_id:'merged',pending:true};update()")
+ await click('检测 IP / DNS');assert.equal(count('exitip'),beforeExit+1)
+ await run("st.exit_ip={check_id:'merged',ok:true,geo};update()");await flush()
+ assert(q('[aria-label="检测 IP / DNS"]'));assert.equal(run('ipReads'),2)
+ await run("st.groups.find(g=>g.name==='MEDIA').now='media only';update()")
+ assert.equal(run('ipReads'),2);assert.equal(count('dnscheck'),initialDNS+2)
+ // Never paint delayed browser or DNS callbacks from a superseded generation.
+ run(`fetch=(url,...args)=>new Promise(resolve=>{window.oldBrowser=()=>resolve({ok:true,json:async()=>({ip:'198.51.100.88'})})});
+      mocked=(spec,args)=>spec.method==='dnscheck'?new Promise(resolve=>{window.oldDns=()=>resolve({ok:true,message:'stale-dns'})}):origMock(spec,args)`)
+ await run("st.diagnostic_run='route-A';completeExit();update()");await flush()
+ await run("fetch=oldFetch;mocked=origMock;st.diagnostic_run='route-B';completeExit();update()");await flush()
+ run("oldBrowser();oldDns()");await flush()
+ assert.doesNotMatch(q('.ip-public').textContent,/198\.51\.100\.88|stale-dns|线路已变化，请重新检测/)
+ assert.equal(root.querySelectorAll('.ip-addr').length,2)
+ assert.equal(probeCalls().length,scans)
+ await run("st.healthy=false;st.forwarding_locked=false;st.dns_transport_note='复查出口 DNS';update()")
+ assert.match(q('.ip-head').textContent,/线路复检中/);assert.match(q('.ip-exit-dns').textContent,/复查出口 DNS/)
+ console.log('PASS strict preflight, reload without restart, post-switch recheck, pending merge, expedited retry, 30s sampler + prompt status, strict pre-health approval, deferred browser and DNS, MEDIA isolation, stale responses discarded.')
  assert.deepEqual([...preferences.keys()].sort(),["iproxy.hide.ip","iproxy.sample.seconds"])
  console.log('PASS switchable offline examples: 6 passed, partial, no site, multiple addresses, OS and timing warnings.')
  console.log('PASS generated preview under Node with simulated DOM: dashboard, privacy score + tooltip + details, 3 shared mini windows, IP masking, 5 sample intervals + single poll, topology + timing states, DNS/chain settings, drafts, landing selection and UCI commit, score reset on route change, stop/recover, restart during RPC and expiration, logs.')

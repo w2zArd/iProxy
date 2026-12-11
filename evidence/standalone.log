@@ -1,5 +1,0 @@
-PASS independent document flow: no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup
-PASS independent document conn: no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup
-PASS independent document exit: no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup
-PASS independent document dns: no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup
-PASS independent document all: no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup

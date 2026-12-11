@@ -8,7 +8,7 @@ def public_ip(value):
     try:
         if not isinstance(value,str):return None
         ip = ipaddress.ip_address(value)
-        return str(ip) if ip.is_global else None
+        return str(ip) if ip.is_global and not ip.is_multicast and not ip.is_reserved and '%' not in value else None
     except (ValueError, TypeError):
         return None
 
@@ -28,6 +28,9 @@ class Guard:
 
     def observe(self, route, result, now=None):
         ip = public_ip((result.get('geo') or {}).get('ip')) if result.get('ok') else None
+        # A periodic check must not invalidate a click on the same fresh observation.
+        # The supervisor checks freshness before each observation.
+        prior = self.challenge if self.route == route and self.current == ip else None
         self.invalidate('无法确认公网出口，保持锁定')
         if ip is None:
             return
@@ -38,7 +41,7 @@ class Guard:
         if ip == self.approved:
             self.reason = '出口与已确认地址一致'
         else:
-            self.challenge = secrets.token_hex(16)
+            self.challenge = prior or secrets.token_hex(16)
             self.reason = '公网出口变化，等待确认' if self.approved else '首次检测，等待确认出口'
 
     def fresh(self, route, max_age, now=None):

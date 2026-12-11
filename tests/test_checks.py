@@ -98,7 +98,7 @@ class Checks(unittest.TestCase):
         s.state['healthy']=True
         s.announce=Mock()
         s.job=Mock()
-        s.capacity=Mock(quiet=True)
+        s.capacity=Mock(quiet=True,limits={})
         result=dict(https=dict(ok=True),dns=dict(ok=False,message='DNS 返回 SERVFAIL'))
         with patch.object(service.firewall,'apply') as fw:
             s.result('health',None,monitor.ProbeFailure(result))

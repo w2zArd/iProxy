@@ -91,7 +91,7 @@ var tabs = {
 var roles = {pre:'前置',main:'主线路',post:'后置（落地出口）'};
 var actions = {global:'按全局分流',proxy:'强制中转',direct:'直连',block:'禁止外网'};
 var defaults = {
-	enabled:'0',auto_exitip:'1',strict_exit:'0',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
+	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
 	pre:'0',post:'0',pre_mode:'auto',main_mode:'auto',post_mode:'fixed',
 	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',
 	socks_lan:'0',socks_port:'1080',dns:'https://1.1.1.1/dns-query',region:'none',region_mode:'combined',region_update:'1',region_hours:'24',
@@ -167,7 +167,23 @@ function bootstrapDNS(v) {
 function number(v,min,max) {return /^\d+$/.test(v) && +v>=min && +v<=max;}
 function bytes(v) {return new TextEncoder().encode(v).length;}
 
+// The catalog is shared across roles. Leave ambiguous nested groups to the
+// policy compiler, which also validates the actual pool after synchronization.
+function strictIssue(main,catalog){
+    if(main.enabled==='0'||main.strict_exit!=='1')return null;
+    if(main.transparent==='0'||main.kill_switch==='0'||main.stream==='1')
+        return {tab:'basic',key:'strict_exit',message:'严格出口确认需要开启透明代理和断网保护，并在「流媒体」中关闭独立流媒体出口。'};
+    var nodes=catalog.filter(function(n){return !n.kind||n.kind==='node';});
+    for(var role of Object.keys(roles)){
+        if(role!=='main'&&main[role]!=='1'||main[role+'_switch_policy']==='custom')continue;
+        var mode=main[role+'_mode']||defaults[role+'_mode'],item=catalog.find(function(n){return n.id===main[role+'_id'];});
+        if(mode==='auto'?nodes.length>1:item&&item.kind!=='node'&&(item.type==='load-balance'||item.count>1&&['url-test','fallback'].includes(item.type)))
+            return {tab:'chain',key:role+'_switch_policy',message:'严格出口确认无法跟踪'+roles[role]+'的核心自动切换。请在「代理链路」中指定单个节点，或将这一路的「自动切换控制」改为「iProxy 自定义」。'};
+    }
+    return null;
+}
 return baseclass.extend({
+    strictIssue:strictIssue,
 	render:function(ctx) {
 		var main=ctx.main, rows=ctx.rows, readonly=!!ctx.readonly;
 		var root=box('ips',tag('style','',css)), nav=box('ips-nav'), pane=box('ips-pane');
@@ -622,9 +638,10 @@ return baseclass.extend({
 		function basic() {
 			return box('',header('常规设置'),
 				card(flag(main,'enabled','iProxy 总开关','关闭总开关将解除断网保护。需要保留保护时，请只停止核心。'),
-                    flag(main,'auto_exitip','连接成功后自动检测公网出口','每次新链路就绪时经最终代理出口访问 IP.SB；不访问浏览器侧或其他自查站。可关闭。',true),
-                    flag(main,'strict_exit','严格出口确认','首次出口、出口变化或检测失败时锁定受管设备；只有确认当前有效 IP 后才放行。定期复检；不保证检测间隔内无变化。要求透明代理、断网保护，关闭独立流媒体；自动组使用 iProxy 自定义策略。',true),
-                    on(main,'auto_exitip')?flag(main,'exit_retry','公网出口检测失败自动重试','仅重试最终代理出口查询；停止或切换线路后取消旧任务。',true):null,
+                    flag(main,'auto_exitip','连接成功后自动检测公网出口','路由器在新链路就绪后经代理查询 IP.SB。严格模式下始终检测并重试。',true),
+                    flag(main,'ipinfo_enabled','IPinfo.io 归属地信息','出口确认后，路由器经代理查询 IPinfo.io。查询失败不影响放行。地图由浏览器点击后加载。'),
+                    flag(main,'strict_exit','严格出口确认','首次启用或出口变化时，受管设备会暂停上网。回到首页「公网出口」核对地址，点击「确认本次放行」。检测失败时保持锁定并重试。定期复检无法保证两次检测之间地址不变。',true),
+                    on(main,'auto_exitip')&&!on(main,'strict_exit')?flag(main,'exit_retry','公网出口检测失败自动重试','仅重试最终代理出口查询；停止或切换线路后取消旧任务。',true):null,
                     (on(main,'auto_exitip')&&on(main,'exit_retry')||on(main,'strict_exit'))?line('公网出口重试间隔','严格模式也使用此间隔进行周期复检。',select(main,'exit_retry_seconds','公网出口重试间隔',[[15,'15 秒'],[30,'30 秒'],[60,'60 秒'],[120,'2 分钟'],[300,'5 分钟']]),'ips-with-input'):null,
 					flag(main,'transparent','透明代理','接管下方局域网入口的 IPv4 流量。关闭后仅提供已启用的 SOCKS5 入口。',true),
 					protection(),
@@ -777,7 +794,8 @@ return baseclass.extend({
 			if (readonly) return false;
 			clearError();
 			function m(key) {return get(main,key);}
-            if(on(main,'strict_exit')&&(!on(main,'transparent')||!on(main,'kill_switch')||on(main,'stream')))return fail('basic','strict_exit','严格出口模式需要透明代理、断网保护开启，且关闭独立流媒体出口。');
+            var issue=strictIssue(main,ctx.catalog);
+            if(issue)return fail(issue.tab,issue.key,issue.message);
 			if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
 			if (!/^[A-Za-z0-9_.-]{1,15}$/.test(m('lan')) || ['lo','.','..'].indexOf(m('lan'))!==-1)
 				return fail('basic','lan','请填写有效的局域网设备名，最多 15 个字符。');

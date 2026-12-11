@@ -1,35 +1,30 @@
-# iProxy 2.2.3-r1 构建与回归
+# iProxy 2.2.4-r1 构建与回归
 
-使用 Linux x86_64、Python 3.11 或更高版本、PyYAML、OpenSSL 命令行和 Node.js 20 或更新版本。脚本读取已校验的 Mihomo v1.19.34 amd64-v1 ELF 或官方 gzip。无参数构建会尝试从上游下载已固定散列的 gzip。上游源码及许可在 upstream、LICENSES、NOTICE。自研代码采用 MIT。
-
-以下命令在源码目录执行。把 CORE 改为已有的官方二进制路径。也可先从随附的 IPK 提取同一核心。
+在 Linux x86_64 上使用 Python 3.11 或更新版本、PyYAML、OpenSSL 命令行及 Node.js 20 或更新版本。源码包包含上游源码与许可证。构建脚本接受 SHA-256 匹配的 Mihomo v1.19.34 amd64-v1 ELF 或官方 gzip。下例从同时交付的 IPK 提取核心，所有命令都在本版源码目录下执行。
 
 ```sh
+set -eu
 mkdir -p dist
-tar -xzOf /path/to/iProxy_2.2.2-r1_x86_64.ipk ./data.tar.gz | tar -xzO ./usr/libexec/iproxy/mihomo >dist/mihomo
+tar -xzOf /path/to/iProxy_2.2.4-r1_x86_64.ipk ./data.tar.gz | tar -xzO ./usr/libexec/iproxy/mihomo >dist/mihomo
 chmod 755 dist/mihomo
 CORE="$PWD/dist/mihomo"
 python3 -B build.py "$CORE" dist
-python3 -B tests/verify_ipk.py dist/iProxy_2.2.3-r1_x86_64.ipk
+python3 -B tests/verify_ipk.py dist/iProxy_2.2.4-r1_x86_64.ipk
 M_CORE="$CORE" python3 -B -m unittest discover -s tests -p 'test_*.py' -v
-python3 -B tests/preview.py dist/iProxy-2.2.3-Preview.html
+PREVIEW=dist/iProxy-2.2.4-Preview.html
+python3 -B tests/preview.py "$PREVIEW"
 node tests/luci-smoke.cjs --contract
 node tests/privacy-score.cjs
-node tests/preview-dom.cjs dist/iProxy-2.2.3-Preview.html
+node tests/preview-dom.cjs "$PREVIEW"
+for kind in flow conn exit dns all; do node tests/standalone-dom.cjs "$PREVIEW" "$kind"; done
 ```
 
-本次跨版本对照需要上一版原始 IPK 和本次 IPK。它校验上一版散列，核对包元数据、脚本、配置、核心及现有接口，并在内存中模拟文件覆盖。不同环境的 gzip 头或压缩库版本可能改变重建散列。
+如有上一版原包，可对比安装清单和配置覆盖行为。此脚本会校验 2.2.3-r1 原包散列。不同环境中的 gzip 头或压缩库版本可能改变重建散列。
 
 ```sh
-python3 -B tests/upgrade_same_package.py /path/to/iProxy_2.2.2-r1_x86_64.ipk dist/iProxy_2.2.3-r1_x86_64.ipk
+python3 -B tests/upgrade_same_package.py /path/to/iProxy_2.2.3-r1_x86_64.ipk dist/iProxy_2.2.4-r1_x86_64.ipk
 ```
 
-tools/migrate-r7.py 和 tests/rehearse.py 专用于历史版本 R7 到 2.0.0 的迁移，不用于安装 2.2.3。tests/test_hooks.py 使用临时目录和模拟系统命令。tests/test_chain.py 和 tests/test_switch_live.py 使用真实核心和回环网络，自查站点使用本地 HTTPS 样本。tests/luci-integration.cjs 提供演示数据。完整浏览器测试另需 Playwright、Chromium 和可选的 OpenWrt LuCI 根目录。
+测试使用临时目录与回环网络。test_supervisor_224.py 组合真实核心、SOCKS、HTTPS、DNS 和模拟防火墙。test_hotapply.py 覆盖策略切换及 DoH 连接。test_recheck_224.py 和 test_ipinfo_224.py 覆盖并发时序、地址确认和地理数据。测试不能取代目标系统的 opkg、nftables 和 LuCI 联调。
 
-```sh
-python3 -B tests/browser_223.py dist/iProxy-2.2.3-Preview.html
-for kind in flow conn exit dns all; do node tests/standalone-dom.cjs dist/iProxy-2.2.3-Preview.html "$kind"; done
-# tests/browser_windows.py is the historical 2.2.1 window regression; not a 2.2.3 acceptance test.
-```
-
-本次执行结果见 evidence/。真实 Chromium 使用离线模拟 RPC 页面；真实 LuCI、目标内核规则与公网线路仍需实机验收，具体边界见 Docs/Verification.md。
+tests/browser_223.py 保留上版浏览器专项用例，运行需要 Playwright 和 Chromium。tests/luci-integration.cjs 的实浏览器集成流程还需要带 LuCI 的 OpenWrt 文件系统。tools/migrate-r7.py 与 tests/rehearse.py 是旧版迁移工具，不用于当前 2.x 同名升级。
