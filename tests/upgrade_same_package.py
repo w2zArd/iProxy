@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import tarfile
 
-BASE_HASH = "4e78895dbb3b29eaa6f4d30b1ba6e305f17ee15456938e286526cbefe83156e1"
+BASE_HASH = "afbf99f7ab42638f52170cbbb665185c1882c33bef9e3e7cb6df1fbe0be7069d"
 PACKAGE = "luci-app-iproxy"
 CONF = "etc/config/iproxy"
 CORE = "usr/libexec/iproxy/mihomo"
@@ -39,8 +39,8 @@ def files(compressed):
 def read_package(path, version):
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if version == "2.2.5-r1":
-        assert digest == BASE_HASH, "Expected the original distributed 2.2.5-r1 archive"
+    if version == "2.2.6-r1":
+        assert digest == BASE_HASH, "Expected the distributed 2.2.6-r1 UIFix archive"
     bundle = files(raw)
     assert bundle["debian-binary"][0] == b"2.0\n"
     control = files(bundle["control.tar.gz"][0])
@@ -102,8 +102,8 @@ def main():
     parser.add_argument("old",type=Path)
     parser.add_argument("new",type=Path)
     args = parser.parse_args()
-    before, oldctl, old = read_package(args.old,"2.2.5-r1")
-    after, newctl, new = read_package(args.new,"2.2.6-r1")
+    before, oldctl, old = read_package(args.old,"2.2.6-r1")
+    after, newctl, new = read_package(args.new,"2.2.7-r1")
     for key in ("Depends","Conflicts","Provides","Replaces","License"):
         assert before[key] == after[key], key
     assert old.keys() <= new.keys(), old.keys()-new.keys()
@@ -117,7 +117,10 @@ def main():
     new_rpc, new_write = methods(new)
     assert len(old_rpc)==18 and new_rpc==old_rpc
     assert old_write==new_write and {"reload","exitconfirm"}<=new_write
-    assert set(new)-set(old)=={"usr/libexec/iproxy/lanaccess.py"}
+    assert set(new)==set(old)
+    changed={k for k in old if old[k]!=new[k]}
+    assert changed == {"usr/libexec/iproxy/app_meta.py", "usr/libexec/iproxy/monitor.py", "usr/share/iproxy/NOTICE", "www/luci-static/resources/view/iproxy.js"}, changed
+    assert old[CONF]==new[CONF]
     assert b"option lan_access '1'" in new[CONF][0]
     assert b"option strict_exit '0'" in new[CONF][0]
     settings_fixture(old,new)

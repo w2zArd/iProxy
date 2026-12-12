@@ -1328,7 +1328,7 @@ function paint(app,st,record){
         app.versionLabel=span('ip-muted');app.sampleLabel=span('');
         set(app.end,app.versionLabel,span('ip-muted','已连接 ',clockNode(app,'connected'),' · 核心运行 ',clockNode(app,'core')),span('ip-muted',icon('pulse'),app.sampleLabel));
     }
-    textValue(app.versionLabel,'iProxy 2.2.6-r1  ·  Mihomo '+(st.core||'未安装')+(applied?' · 上次应用方式为'+applied:''));
+    textValue(app.versionLabel,'iProxy 2.2.7-r1  ·  Mihomo '+(st.core||'未安装')+(applied?' · 上次应用方式为'+applied:''));
     textValue(app.sampleLabel,' '+(app.watchTask?Math.min(2,app.interval):app.interval)+' 秒采样  ·  '+dateTime(Date.now()/1000,true));updateClocks(app);
     if(app.topology?.d.open)drawTopology(app,app.topology);
 }

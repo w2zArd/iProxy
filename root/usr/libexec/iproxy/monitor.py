@@ -278,22 +278,117 @@ def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
     except ConnectionRefusedError:raise StageError(stage+'拒绝连接') from None
     except OSError as e:raise StageError(stage+'失败（系统错误 %s）'%(e.errno or '未知')) from None
 
+_DNS_CORE = (LO, 17530)
+
+
+def _dns_name(packet, pos):
+    """Canonical labels and next offset on the wire, bounded through compression."""
+    labels, end, length = [], None, 1
+    for _ in range(256):
+        if pos >= len(packet):
+            raise StageError('DNS 应答截断')
+        n = packet[pos]
+        if n == 0:
+            return tuple(labels), end if end is not None else pos+1
+        if n & 0xc0 == 0xc0:
+            if pos+1 >= len(packet):
+                raise StageError('DNS 应答截断')
+            target = ((n & 63) << 8) | packet[pos+1]
+            if target < 12 or target >= pos:
+                raise StageError('DNS 压缩指针无效')
+            if end is None:
+                end = pos+2
+            pos = target
+            continue
+        length += n+1
+        if n > 63 or length > 255 or pos+n+1 > len(packet):
+            raise StageError('DNS 名称无效')
+        labels.append(packet[pos+1:pos+1+n].lower())
+        pos += n+1
+    raise StageError('DNS 名称过长')
+
+
+def _dns_has_a(reply, query):
+    """Only an explicit TC signal requests a retry over the local TCP listener."""
+    if len(reply) < 12 or reply[:2] != query[:2] or (reply[2] & 0xf8) != 0x80:
+        raise StageError('DNS 应答无效')
+    code = reply[3] & 15
+    if code:
+        desc = {1:'FORMERR',2:'SERVFAIL，请检查 DoH 地址和可达性',3:'NXDOMAIN，请检查测试域名',5:'REFUSED'}.get(code,str(code))
+        raise StageError('DNS 返回 '+desc)
+    if reply[2] & 2:
+        return False
+    qd, count = struct.unpack_from('!HH', reply, 4)
+    if not count:
+        raise StageError('DNS 无 A 记录，请更换测试域名')
+    if qd != 1 or count > 512 or reply[12:len(query)].lower() != query[12:].lower():
+        raise StageError('DNS 应答问题或记录数无效')
+    name, _ = _dns_name(query, 12)
+    pos, aliases, addresses = len(query), {}, set()
+    for _ in range(count):
+        owner, pos = _dns_name(reply, pos)
+        if pos+10 > len(reply):
+            raise StageError('DNS 应答截断')
+        typ, cls, ttl, size = struct.unpack_from('!HHIH', reply, pos)
+        pos += 10
+        if pos+size > len(reply):
+            raise StageError('DNS 应答截断')
+        if cls == 1 and typ == 1 and size == 4:
+            addresses.add(owner)
+        elif cls == 1 and typ == 5:
+            target, end = _dns_name(reply, pos)
+            if end != pos+size or aliases.get(owner, target) != target:
+                raise StageError('DNS 别名无效')
+            aliases[owner] = target
+        pos += size
+    # RR order need not match alias order. Ignore unrelated A records.
+    for _ in range(len(aliases)+1):
+        if name not in aliases:
+            if name in addresses:
+                return True
+            raise StageError('DNS 无 A 记录，请更换测试域名')
+        name = aliases[name]
+    raise StageError('DNS 别名循环')
+
+
 def dns_probe(name, timeout=5):
+    deadline = time.monotonic()+timeout
+    def remaining():
+        seconds = deadline-time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError()
+        return seconds
+
+    def receive(sock, size):
+        buf = bytearray()
+        while len(buf) < size:
+            sock.settimeout(remaining())
+            part = sock.recv(size-len(buf))
+            if not part:
+                raise StageError('DNS TCP 连接提前关闭')
+            buf.extend(part)
+        return bytes(buf)
+
     ident=os.urandom(2)
-    q=b''.join(bytes([len(p)])+p for p in name.encode('idna').split(b'.'))
+    q=b''.join(bytes([len(p)])+p for p in name.rstrip('.').encode('idna').split(b'.'))
     query=ident+bytes.fromhex('01000001000000000000')+q+bytes.fromhex('0000010001')
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
-        s.settimeout(timeout)
-        s.connect((LO,17530))
+        s.settimeout(remaining())
+        s.connect(_DNS_CORE)
+        s.settimeout(remaining())
         s.send(query)
-        reply=s.recv(4096)
-        if len(reply)<12 or reply[:2]!=ident or not reply[2]&128:
-            raise StageError('DNS 应答无效')
-        code=reply[3]&15
-        if code:
-            desc={1:'FORMERR',2:'SERVFAIL，请检查 DoH 地址和可达性',3:'NXDOMAIN，请检查测试域名',5:'REFUSED'}.get(code,str(code))
-            raise StageError('DNS 返回 '+desc)
-        if reply[6:8]==bytes(2):raise StageError('DNS 无 A 记录，请更换测试域名')
+        s.settimeout(remaining())
+        reply=s.recv(65535)
+    if _dns_has_a(reply,query):
+        return
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+        s.settimeout(remaining())
+        s.connect(_DNS_CORE)
+        s.settimeout(remaining())
+        s.sendall(struct.pack('!H',len(query))+query)
+        size=struct.unpack('!H',receive(s,2))[0]
+        if not _dns_has_a(receive(s,size),query):
+            raise StageError('DNS TCP 应答截断')
 
 def elapsed(start):
     return round(1000*(time.monotonic()-start),1)

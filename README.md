@@ -6,7 +6,7 @@ iProxy 是面向 iStoreOS 的 LuCI 代理管理和网络监控插件。
 
 | 项目 | 说明 |
 | --- | --- |
-| 版本 | 2.2.6-r1 |
+| 版本 | 2.2.7-r1 |
 | 适用平台 | iStoreOS 24.10 系列，x86_64，使用 opkg、LuCI 和 firewall4 |
 | 兼容目标 | 具备对应依赖的 OpenWrt 24.10 x86_64，尚未在实际固件上验收 |
 | 软件包 | `luci-app-iproxy` |

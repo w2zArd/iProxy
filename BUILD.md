@@ -1,4 +1,4 @@
-# iProxy 2.2.6-r1 构建与回归
+# iProxy 2.2.7-r1 构建与回归
 
 在 Linux x86_64 上使用 Python 3.11 或更新版本、PyYAML、OpenSSL 命令行及 Node.js 20 或更新版本。源码包包含上游源码与许可证。构建脚本接受 SHA-256 匹配的 Mihomo v1.19.34 amd64-v1 ELF 或官方 gzip。下例从同时交付的 IPK 提取核心，所有命令都在本版源码目录下执行。
 
@@ -9,9 +9,9 @@ tar -xzOf /path/to/iProxy_2.2.6-r1_x86_64.ipk ./data.tar.gz | tar -xzO ./usr/lib
 chmod 755 dist/mihomo
 CORE="$PWD/dist/mihomo"
 python3 -B build.py "$CORE" dist
-python3 -B tests/verify_ipk.py dist/iProxy_2.2.6-r1_x86_64.ipk
+python3 -B tests/verify_ipk.py dist/iProxy_2.2.7-r1_x86_64.ipk
 M_CORE="$CORE" python3 -B -m unittest discover -s tests -p 'test_*.py' -v
-PREVIEW=dist/iProxy-2.2.6-Preview.html
+PREVIEW=dist/iProxy-2.2.7-Preview.html
 python3 -B tests/preview.py "$PREVIEW"
 node tests/luci-smoke.cjs --contract
 node tests/privacy-score.cjs
@@ -19,10 +19,10 @@ node tests/preview-dom.cjs "$PREVIEW"
 for kind in flow conn exit dns all; do node tests/standalone-dom.cjs "$PREVIEW" "$kind"; done
 ```
 
-如有上一版原包，可对比安装清单和配置覆盖行为。此脚本会校验 2.2.5-r1 原包散列。不同环境中的 gzip 头或压缩库版本可能改变重建散列。
+如有上一版原包，可对比安装清单和配置覆盖行为。此脚本会校验 2.2.6-r1 UIFix 原包散列。不同环境中的 gzip 头或压缩库版本可能改变重建散列。
 
 ```sh
-python3 -B tests/upgrade_same_package.py /path/to/iProxy_2.2.5-r1_x86_64.ipk dist/iProxy_2.2.6-r1_x86_64.ipk
+python3 -B tests/upgrade_same_package.py /path/to/iProxy_2.2.6-r1_UIFix_x86_64.ipk dist/iProxy_2.2.7-r1_x86_64.ipk
 ```
 
 测试使用临时目录与回环网络。test_supervisor_224.py 组合真实核心、SOCKS、HTTPS、DNS 和模拟防火墙。test_hotapply.py 覆盖策略切换及 DoH 连接。test_recheck_224.py 和 test_ipinfo_224.py 覆盖并发时序、地址确认和地理数据。测试不能取代目标系统的 opkg、nftables 和 LuCI 联调。
@@ -48,3 +48,5 @@ python3 -B tests/compare_supervisor.py .
 ```sh
 python3 -B tests/browser_layout_226.py "$PREVIEW"
 ```
+
+2.2.7 新增 `tests/test_dns_health_wire.py`，覆盖 DNS 问题匹配、关联 A 记录、CNAME 循环、截断后本机 TCP 重试与共享超时预算。

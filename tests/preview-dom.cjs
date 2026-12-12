@@ -171,7 +171,7 @@ function mapChecks(){
  assert.equal(preferences.size,0)
  assert.equal(q('.ip-sample-select').value,'2')
  assert.deepEqual(q('.ip-sample-select').querySelectorAll('option').map(n=>n.value),['1','2','5','10','30'])
- assert.match(q('.ip-end').textContent,/2\.2\.6-r1/)
+ assert.match(q('.ip-end').textContent,/2\.2\.7-r1/)
  assert.match(q('.ip-exit-dns').textContent,/198\.51\.100\.40/)
  assert.match(q('.ip-dns-quality').textContent,/P50|P95/);assert.match(q('.ip-dns-quality').textContent,/8.3%/);assert.match(q('.ip-dns-quality').textContent,/缓存命中率未采集/)
  const dnsCard=q('.ip-dns-quality'),dnsPlot=q('.ip-dns-trend');await run('update()');assert.equal(q('.ip-dns-quality'),dnsCard);assert.equal(q('.ip-dns-trend'),dnsPlot)

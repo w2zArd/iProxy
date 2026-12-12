@@ -29,7 +29,7 @@ with tarfile.open(ipk) as outer:
                         assert b'Conflicts: luci-app-istar\n' in b
                         assert b.lower().count(b'istar')==1
                         control_size=int(next(line.split(b':')[1] for line in b.splitlines() if line.startswith(b'Installed-Size:')))
-                        assert b'Version: 2.2.6-r1' in b and b'Description: iProxy' in b and b'Architecture: x86_64' in b and b'Package: luci-app-iproxy' in b
+                        assert b'Version: 2.2.7-r1' in b and b'Description: iProxy' in b and b'Architecture: x86_64' in b and b'Package: luci-app-iproxy' in b
                     elif key=='conffiles':assert b.strip()==b'/etc/config/iproxy'
                     else:assert entry.mode==0o755 and b==(base/'controls'/key).read_bytes()
                     continue
