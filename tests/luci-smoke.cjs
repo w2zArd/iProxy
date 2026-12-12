@@ -21,7 +21,7 @@ async function contract(){
  const assets=path.join(root,'www/luci-static/resources');
  const read=name=>fs.readFileSync(path.join(assets,name+'.js'),'utf8');
  const source=read('view/'+menu.action.path);
- assert.match(source,/iProxy 2\.2\.5-r1/);
+ assert.match(source,/iProxy 2\.2\.6-r1/);
  const required=Array.from(source.matchAll(/'require (iproxy\.\w+) as (\w+)'/g),m=>[m[1].replace('.','/'),m[2]]);
  assert.deepEqual(required,[['iproxy/configuration','config'],['iproxy/settings','settings'],['iproxy/theme','theme'],['iproxy/privacy','privacy']]);
  for(const [file] of required)assert.ok(read(file).length);
@@ -81,7 +81,7 @@ async function run(){
  try{
    await page.goto(pathToFileURL(path.resolve(process.argv[2])).href);
    await page.locator('.ip-addr').last().waitFor();
-   assert.match(await page.locator('.ip-end').innerText(),/iProxy 2\.2\.5-r1/);
+   assert.match(await page.locator('.ip-end').innerText(),/iProxy 2\.2\.6-r1/);
    assert.deepEqual(await page.evaluate(()=>declared.filter(d=>d.object==='iproxy').map(d=>d.method).sort()),Object.keys(exposed).sort());
    assert.deepEqual(await page.evaluate(()=>Array.from(new Set(declared.map(d=>d.object))).sort()),['iproxy','session','uci']);
    assert(await page.evaluate(()=>calls.some(c=>c.object==='session' && c.method==='access' && c.scope==='uci' && c.target==='iproxy')));

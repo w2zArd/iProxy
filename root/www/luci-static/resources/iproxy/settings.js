@@ -91,7 +91,7 @@ var tabs = {
 var roles = {pre:'前置',main:'主线路',post:'后置（落地出口）'};
 var actions = {global:'按全局分流',proxy:'强制中转',direct:'直连',block:'禁止外网'};
 var defaults = {
-	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',strict_interval:'0',confirm_retry:'1',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
+	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',strict_interval:'0',confirm_retry:'1',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',lan_access:'1',lan_auto:'1',lan_lock_access:'1',device_default:'global',
 	pre:'0',post:'0',pre_mode:'auto',main_mode:'auto',post_mode:'fixed',
 	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',
 	socks_lan:'0',socks_port:'1080',dns:'https://1.1.1.1/dns-query',region:'none',region_mode:'combined',region_update:'1',region_hours:'24',
@@ -648,6 +648,11 @@ return baseclass.extend({
 					flag(main,'transparent','透明代理','接管下方局域网入口的 IPv4 流量。关闭后仅提供已启用的 SOCKS5 入口。',true),
 					protection(),
 					line('局域网入口设备','从系统设备中选择；请确认该设备实际接收客户端流量。',lanSelect(),'ips-with-input')),
+                card(flag(main,'lan_access','允许局域网 IPv4 访问','仅放行已确认的内部网段，仍遵循系统防火墙及设备禁止规则。',true),
+                    on(main,'lan_access')?flag(main,'lan_auto','自动识别本地网段','仅使用所选 LAN 设备实际直连的 RFC1918 IPv4 路由。'):null,
+                    on(main,'lan_access')?flag(main,'lan_lock_access','断网锁定时保留局域网访问','锁定期间仍允许已确认内部 IPv4 服务，普通 DNS 不回退直连。'):null,
+                    on(main,'lan_access')?field('自定义允许的内部网段',input(main,'lan_networks','自定义内部网段','list','192.168.10.0/24'),'每行一个规范 IPv4 CIDR，仅当系统存在对应非默认路由时生效；不接受公网网段。',true):null,
+                    notice('不修改原有路由或防火墙区域权限；未接管流量、同网段二层通信不受控制。此版只增加 IPv4 地址访问，不放开内部递归 DNS。')),
 				ctx.status?.lan_suggestion&&ctx.status.lan_suggestion!==get(main,'lan')?notice('系统报告的 LAN 设备为 '+ctx.status.lan_suggestion+'。请核对当前接管入口，确认后再修改。'):null,
 				notice('请确认客户端实际经过此入口。其他 VLAN 和未接管的网段不受保护。启用前请停用其他透明代理，并关闭软硬件流量分载（网络加速）。'),
 				!on(main,'transparent')&&!on(main,'socks_lan')?notice('当前没有可用入口，请在 SOCKS5 中开启局域网接入或启用透明代理。'):null);
@@ -800,6 +805,15 @@ return baseclass.extend({
             if(issue)return fail(issue.tab,issue.key,issue.message);
 			if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
             if (!['0','60','120','300','600','900'].includes(m('strict_interval')))return fail('basic','strict_interval','请选择有效的严格出口复检间隔。');
+            var lanNetworks=entries(main.lan_networks);
+            if(lanNetworks.length>64||lanNetworks.some(function(v){
+                var q=String(v).match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+                if(!q)return true;var a=q.slice(1,5).map(Number),n=Number(q[5]);
+                if(a.some(function(x){return x>255;})||n>32)return true;
+                var min=a[0]===10?8:a[0]===172&&a[1]>=16&&a[1]<=31?12:a[0]===192&&a[1]===168?16:33;
+                var value=a.reduce(function(x,y){return x*256+y;},0);
+                return n<min||value%Math.pow(2,32-n)!==0;
+            }))return fail('basic','lan_networks','请输入最多 64 个规范的 RFC1918 IPv4 网段。');
 			if (!/^[A-Za-z0-9_.-]{1,15}$/.test(m('lan')) || ['lo','.','..'].indexOf(m('lan'))!==-1)
 				return fail('basic','lan','请填写有效的局域网设备名，最多 15 个字符。');
             for(var key of ['bootstrap_dns','bootstrap_fallback','node_dns','node_dns_fallback'])if(!bootstrapDNS(m(key)))return fail('policy',key,'请填写 IPv4 DNS 地址或 IPv4 形式的 TCP / DoH / DoT 端点，或留空。');

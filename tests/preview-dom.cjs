@@ -81,8 +81,11 @@ async function miniWindows(){
  assert.equal(root.querySelectorAll('.ip-mini').length,3)
  assert.equal(root.querySelectorAll('.ip-mini-trend').length,2)
  const flow=q('.ip-mini-flow'),conn=q('.ip-mini-conn'),out=q('.ip-mini-exit')
- assert.match(flow.textContent,/中转下载/)
- assert.match(conn.textContent,/核心线程11/)
+ assert.match(flow.textContent,/中转下载/);assert.match(flow.textContent,/总下载（已采集）/);assert.match(conn.textContent,/总连接（估算）55/)
+ assert.match(conn.textContent,/核心总线程11/)
+ assert.equal(flow.querySelectorAll('.ip-mini-total').length,2);assert.equal(conn.querySelectorAll('.ip-mini-total').length,2);
+ assert.equal(q('.ip-root').querySelectorAll('.ip-total-metric').length,4);
+ assert(out.querySelector('.ip-mini-exit-head').children[1].classList.contains('ip-mini-detect'));
  assert.match(out.textContent,/一致性 60%/)
  assert(out.textContent.includes(run('geo.ip')))
  await click('隐藏 IP');assert(!out.textContent.includes(run('geo.ip')))
@@ -168,7 +171,7 @@ function mapChecks(){
  assert.equal(preferences.size,0)
  assert.equal(q('.ip-sample-select').value,'2')
  assert.deepEqual(q('.ip-sample-select').querySelectorAll('option').map(n=>n.value),['1','2','5','10','30'])
- assert.match(q('.ip-end').textContent,/2\.2\.5-r1/)
+ assert.match(q('.ip-end').textContent,/2\.2\.6-r1/)
  assert.match(q('.ip-exit-dns').textContent,/198\.51\.100\.40/)
  assert.match(q('.ip-dns-quality').textContent,/P50|P95/);assert.match(q('.ip-dns-quality').textContent,/8.3%/);assert.match(q('.ip-dns-quality').textContent,/缓存命中率未采集/)
  const dnsCard=q('.ip-dns-quality'),dnsPlot=q('.ip-dns-trend');await run('update()');assert.equal(q('.ip-dns-quality'),dnsCard);assert.equal(q('.ip-dns-trend'),dnsPlot)
@@ -389,5 +392,5 @@ async function measurements(){
  assert.equal(sampler().ms,30000);assert.equal(timers.size,2)
  const before=count('catalog');await sampler().fn();await flush()
  assert.equal(count('catalog'),before,'closed picker loaded results')
- console.log('PASS 2.2.5 automatic vs strict settings, IPinfo fallback, approved same-route renewal, no hidden sampling or needless browser checks, interruption history, task ID, double click, progress, bounded catalog refresh, latency sorting, roles and independent tests, sampler restoration and dialog cleanup.')
+ console.log('PASS 2.2.6 automatic vs strict settings, IPinfo fallback, approved same-route renewal, no hidden sampling or needless browser checks, interruption history, task ID, double click, progress, bounded catalog refresh, latency sorting, roles and independent tests, sampler restoration and dialog cleanup.')
 }

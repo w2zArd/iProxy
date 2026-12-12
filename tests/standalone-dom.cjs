@@ -74,12 +74,24 @@ globalThis.removeEventListener=(k,fn)=>handlers[k]=(handlers[k]||[]).filter(x=>x
  assert(q('.ip-standalone'));assert(q('.ip-mini-'+kind));assert(!q('.ip-root'));
  assert.match(q('.ip-standalone-footer').textContent,/已连接/);
  assert.equal(timers.size,2);const clockHandle=[...timers].find(([id,t])=>t.ms===1000)[0];const sampler=()=>[...timers].find(([id])=>id!==clockHandle)[1];const start=statusCount();timers.get(clockHandle).fn();assert.equal(statusCount(),start);
- assert(run("calls.every(c=>c.object==='iproxy'&&c.method==='status')"),'standalone requested config or a mutating RPC');
+ assert(run("calls.every(c=>(c.object==='iproxy'&&c.method==='status')||(c.object==='session'&&c.method==='access'))"),'standalone requested config or a mutating RPC');
  if(kind==='exit'||kind==='all')assert(q('.ip-mini-'+kind).textContent.includes(run('geo.ip')));
  const before=statusCount();await sampler().fn();await flush();assert.equal(statusCount(),before+1);
  document.hidden=true;await sampler().fn();await flush();assert.equal(statusCount(),before+1,'hidden standalone polled');document.hidden=false;
  await click('运行正常 · 打开 iProxy 总开关设置');
  assert.equal(opened[0],'https://router.example.test/cgi-bin/luci/admin/services/iproxy?iproxy-settings=basic');
+ const footer=q('.ip-standalone-footer'), dash=footer.querySelector('.ip-mini-dashboard');
+ assert(dash&&dash.textContent==='打开主面板','visible footer dashboard link missing');
+ assert(!q('.ip-mini-head').querySelector('[aria-label="打开主面板"]'),'duplicate title dashboard link');
+ if(kind==='exit'||kind==='all'){
+  const heading=q('.ip-mini-exit-head');assert(heading);
+  assert(heading.children[0].classList.contains('ip-mini-address'));
+  const detect=heading.children[1];assert.equal(detect.getAttribute('aria-label'),'检测 IP');
+  assert(detect.classList.contains('ip-on'));assert.equal(q('.ip-mini-body').querySelectorAll('.ip-mini-detect').length,1);
+ }
+ if(['flow','conn','all'].includes(kind))assert.equal(q('.ip-mini-body').querySelectorAll('.ip-mini-total').length,kind==='all'?4:2);
+ await click('打开主面板');assert.equal(opened[1],'https://router.example.test/cgi-bin/luci/admin/services/iproxy');
+ if(kind==='all'||kind==='exit'){const n=run("calls.filter(c=>c.method==='exitip').length");await click('检测 IP');assert.equal(run("calls.filter(c=>c.method==='exitip').length"),n+1);assert.match(q('.ip-mini-body').textContent,/检测完成/);}
  // No opener exists: the independent view continues its own timer.
  assert.equal(globalThis.opener,null);
  run('window.goodMock=mocked;mocked=(s,a)=>{if(s.method==="status")throw new Error("expired");return goodMock(s,a)}');
@@ -90,5 +102,5 @@ globalThis.removeEventListener=(k,fn)=>handlers[k]=(handlers[k]||[]).filter(x=>x
  const input=q('.ip-sample-select');input.value='5';input.fire('change');await flush();assert.equal(sampler().ms,5000);
  (handlers.storage||[]).forEach(f=>f({key:'iproxy.sample.seconds',newValue:'10'}));await flush();assert.equal(sampler().ms,10000);
  (handlers.pagehide||[]).forEach(f=>f({persisted:false}));assert.equal(timers.size,0);
- console.log('PASS independent document '+kind+': no opener, status-only RPC, setting URL, disconnect/recover, sample interval sync, cleanup');process.exit(0);
+ console.log('PASS independent document '+kind+': no opener, status and permission check, manual exit check, setting/dashboard URL, disconnect/recover, sample interval sync, cleanup');process.exit(0);
 })().catch(e=>{console.error(e);process.exit(1)})

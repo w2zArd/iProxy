@@ -36,7 +36,7 @@ class Strict(unittest.TestCase):
         for m in (dict(transparent='0'),dict(kill_switch='0'),dict(stream='1')):
             m['strict_exit']='1';m['bootstrap_dns']='192.0.2.1'
             with self.assertRaises(policy.ConfigError):policy.build(m,{},'x')
-        script,shape=firewall._plan(dict(strict_exit='1',transparent='0',kill_switch='0',lan='eth0'),'lock')
+        script,shape=firewall._plan(dict(strict_exit='1',transparent='0',kill_switch='0',lan='eth0',lan_access='0'),'lock')
         self.assertIn('guard',shape);self.assertIn('iifname "eth0" drop',script)
         self.assertNotIn('tproxy to',script)
     def test_supervisor_rejects_stale_challenges_and_locks(self):

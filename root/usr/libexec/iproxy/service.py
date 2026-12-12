@@ -111,7 +111,8 @@ def main_config():
         return settings()['main']
     except Exception:pass
     return {k:value(k,v) for k,v in dict(lan='br-lan',transparent='1',kill_switch='1',
-                                         socks_lan='0',socks_port='1080',strict_exit='0').items()}
+                                         socks_lan='0',socks_port='1080',strict_exit='0',
+                                         lan_access='1',lan_auto='1',lan_lock_access='1').items()}
 
 def validate(cfg,refresh,token):
     import subscriptions

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import regional
+import lanaccess
 
 TABLE = "iproxy"
 MARK = "0x49505258"
@@ -93,6 +94,11 @@ def _plan(main, mode):
     ports = "{ " + ", ".join(map(str, ports)) + " }"
     chains = {}
     rules = []
+    local_routes=lanaccess.resolve(main,mode) if transparent else ()
+    # Only the forwarding path can bypass the local core. The existing DNS
+    # interception and device-block verdicts retain priority.
+    local_forward=[f'ip daddr {net} oifname "{dev}" goto local_service' for net,dev in local_routes]
+    local_proxy=[f'ip daddr {net} {L4} th dport 853 goto local_dns_denied' for net,dev in local_routes]+[f'ip daddr {net} fib daddr oifname "{dev}" return' for net,dev in local_routes]
     fast_rules=[]
     if fast:
         # A fixed snapshot is shared by core and nft. Only global-policy
@@ -150,7 +156,7 @@ def _plan(main, mode):
     if transparent:
         # Only direct exceptions bypass the forwarding guard. IPv6 is denied
         # even when an IPv4-only rule or the default action grants direct access.
-        if guard and "direct" not in actions and not fast:
+        if guard and "direct" not in actions and not fast and not local_routes:
             chain("guard", "forward", -180, [src + " drop"])
         else:
             if guard:
@@ -161,8 +167,15 @@ def _plan(main, mode):
             else:
                 plain = "return"
             verdicts = {"direct":"return", "block":"drop", "global":plain, "proxy":plain}
+            if guard and local_routes:
+                # Do not permit recursive DNS/DoT to bypass the proxy through
+                # a private resolver, even while the core is locked or stopped.
+                chain("local_service",None,None,[f"{L4} th dport {{ 53, 853 }} drop","return"])
+                chain("local_forward",None,None,local_forward+["drop"])
+                verdicts["proxy"]="goto local_forward"
+                verdicts["global"]="goto local_forward"
             if guard and fast:
-                chain("region_forward",None,None,fast_rules+["drop"])
+                chain("region_forward",None,None,local_forward+fast_rules+["drop"])
                 verdicts["global"]="goto region_forward"
             chain("guard" if guard else "dns_guard", "forward", -180,
                   [f'iifname != "{lan}" return'] + dispatch(verdicts, "drop"))
@@ -174,11 +187,12 @@ def _plan(main, mode):
                       f"{L4} th dport 53 return",
                       "fib daddr type { local, broadcast, multicast } return",
                       "ip daddr { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return"]
+        if local_routes:chain("local_dns_denied",None,None,["drop"])
         jump = {"direct":"return", "block":"return"}
         for action, port in (("global", 17531), ("proxy", 17535)):
             if action in actions:
                 jump[action] = "goto route_" + action
-                chain("route_" + action, None, None, (fast_rules if fast and action=="global" else []) + [
+                chain("route_" + action, None, None, local_proxy + (fast_rules if fast and action=="global" else []) + [
                     f"meta l4proto {proto} tproxy to :{port} meta mark set {MARK} accept"
                     for proto in ("tcp","udp")])
         chain("proxy_v4", "prerouting", -145, skip_local + dispatch(jump))

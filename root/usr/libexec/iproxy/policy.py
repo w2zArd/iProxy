@@ -2,6 +2,7 @@
 import ipaddress
 import re
 import bootstrap
+import lanaccess
 import dnsquality
 import regional
 import switching
@@ -114,6 +115,7 @@ def build(main, pools, secret):
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',main.get('lan','br-lan')):
         raise ConfigError('LAN 设备名格式错误')
     try:
+        lanaccess.options(main)
         region_defs=regional.options(main)
         switch_opts={role:switching.options(main,role.upper()) for role in ROLES}
     except ValueError as exc:raise ConfigError(str(exc)) from None

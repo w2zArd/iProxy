@@ -350,4 +350,26 @@ html.iproxy-standalone-page [data-iproxy-standalone-hidden]{display:none!importa
 html.iproxy-standalone-page :is(.showSide,#mainmenu-open,#menu-toggle,.menu-toggle,.sidebar-toggle,#toggle-menu){display:none!important}
 html.iproxy-standalone-page .ip-standalone{z-index:2147483647}
 @media(min-width:950px){.ip-live>.ip-stats{grid-template-columns:repeat(6,minmax(0,1fr))}}
+
+/* 2.2.6 summary metrics and monitor actions */
+/* Same-version UI layout correction. Keep exit action on the address row. */
+.ip-mini-exit-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;margin-bottom:3px}
+.ip-mini-exit-head .ip-mini-address{flex:1;min-width:0}
+.ip-shell .ip-mini .ip-mini-detect{flex:none;margin-left:auto;min-height:30px;padding:4px 9px;font-size:12px;line-height:18px;border:1px solid #438b78;border-radius:7px;color:var(--green);background:#1d4037}
+.ip-shell .ip-mini .ip-mini-detect:not(:disabled):hover{color:#e3fff6;background:#295449;border-color:var(--green)}
+.ip-mini-exit-feedback{font-size:11px;margin:0 0 7px;overflow-wrap:anywhere}
+.ip-mini-total-grid{gap:8px;margin:8px 0 9px}
+.ip-mini-total{padding:8px 9px;border-radius:7px;border:1px solid #ffffff18;background:#ffffff05;display:flex;flex-direction:column;gap:3px;min-width:0}
+.ip-mini-total-label{color:#a3b8af;font-size:10px;white-space:normal;line-height:1.4}
+.ip-mini-total-value{font-size:19px;font-weight:700;line-height:1.2;white-space:normal;overflow-wrap:anywhere;letter-spacing:-.3px}
+.ip-rates>.ip-total-metric{border:1px solid var(--line);background:#ffffff04;border-radius:8px;padding:9px 10px;min-width:0}
+.ip-rates>.ip-total-metric .ip-value{font-size:25px;overflow-wrap:anywhere}
+.ip-rates>.ip-total-metric .ip-key{flex-wrap:wrap}
+.ip-standalone-footer>.ip-muted{flex:1;min-width:100px;overflow-wrap:anywhere}
+.ip-standalone-actions{display:flex;align-items:center;gap:5px;margin-left:auto;flex:none}
+.ip-shell .ip-standalone-actions .ip-mini-dashboard{padding:4px 7px;min-height:28px;gap:4px}
+.ip-shell .ip-standalone-actions .ip-icon{width:14px;height:14px}
+@media(max-width:360px){.ip-mini-total-value{font-size:16px}.ip-mini-total{padding:6px}.ip-shell .ip-mini .ip-mini-detect{font-size:11px;padding:4px 7px}.ip-standalone-footer{gap:5px;padding:7px 9px}.ip-standalone-actions{gap:3px}}
+.ip-mini-all:not(.ip-folded){--mini-h:530px}
+.ip-mini-head .ip-mini-brief{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 `});
