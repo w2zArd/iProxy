@@ -34,6 +34,16 @@ def lan_hint(configured):
     return ''
 
 
+def hints(lan):
+    data=dict(lan_suggestion=lan_hint(lan),_lan=lan,_at=time.monotonic())
+    try:
+        defaults=subprocess.run(['uci','-q','show','firewall.@defaults[0]'],capture_output=True,text=True,timeout=2)
+        data['offload']=any(line.split('=',1)[0].endswith(('.flow_offloading','.flow_offloading_hw'))
+                  and line.partition('=')[2].strip().strip("'").lower() in ('1','on','true') for line in defaults.stdout.splitlines())
+    except Exception:pass
+    return data
+
+
 def report(info, supervising):
     # Read the real nft state even if the supervisor's last heartbeat said healthy.
     lan='br-lan'
@@ -48,13 +58,11 @@ def report(info, supervising):
         rules=firewall._run('nft','list','chain','inet','iproxy','guard') if guard and valid else ''
         bound=('iifname "'+lan+'"' in rules or 'iifname != "'+lan+'"' in rules)
     except Exception:guard=bound=False
-    data=dict(guard=guard,guard_bound=bound,lan_present=valid,supervising=supervising,
-              lan_device=lan,lan_suggestion=lan_hint(lan))
-    try:
-        defaults=subprocess.run(['uci','-q','show','firewall.@defaults[0]'],capture_output=True,text=True,timeout=2)
-        data['offload']=any(line.split('=',1)[0].endswith(('.flow_offloading','.flow_offloading_hw'))
-                  and line.partition('=')[2].strip().strip("'").lower() in ('1','on','true') for line in defaults.stdout.splitlines())
-    except Exception:pass
+    data=dict(guard=guard,guard_bound=bound,lan_present=valid,supervising=supervising,lan_device=lan)
+    extra=info.get('_hints') or {}
+    if not supervising or extra.get('_lan')!=lan or not 0<=time.monotonic()-extra.get('_at',0)<20:
+        extra=hints(lan)
+    data.update({k:extra[k] for k in ('lan_suggestion','offload') if k in extra})
     if not supervising and guard:
         data.update(message='核心已停止，受管设备仍被拦截。直连例外遵循设备规则。' if bound else '保护接口未确认，请检查 LAN 设备名和防火墙。')
     if info.get('running'):

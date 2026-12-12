@@ -13,7 +13,9 @@ import monitor
 import switching
 
 ROLES = switching.ROLES
-FIELDS = {'pre', 'post', 'post_match', 'ipinfo_enabled'} | {
+CHECK_FIELDS = {'ipinfo_enabled', 'strict_interval', 'confirm_retry', 'auto_exitip',
+                'exit_retry', 'exit_retry_seconds'}
+FIELDS = CHECK_FIELDS | {'pre', 'post', 'post_match'} | {
     role.lower() + '_' + field for role in ROLES for field in (
         'mode', 'id', 'switch_policy', 'switch_timed', 'switch_latency',
         'switch_fault', 'switch_capacity', 'switch_interval', 'switch_ping',

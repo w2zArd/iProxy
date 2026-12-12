@@ -61,6 +61,22 @@ class Session(unittest.TestCase):
         config=service.build(cfg['main'],hot.pools(lambda n:1080),self.s.token)
         return config,[],{},set(),{},capacity.Manager(cfg,{},config)
 
+    def test_ordinary_manual_selector_preserves_uptime_and_clears_old_observations(self):
+        s=self.s
+        s.main['strict_exit']='0'
+        s.connected_wall=102
+        s.state.update(exit_ip={'ok':True},request_latency={'ttfb_ms':8})
+        cfg=self.request(main_mode='fixed',main_id='mainB')
+        with patch.object(service.hotapply,'apply',return_value='selector'):
+            s.accepted(self.candidate(cfg))
+        self.assertTrue(s.state['healthy'] and s.exit_wait_paths)
+        self.assertEqual(s.state['connected_at'],102)
+        self.assertEqual(s.state['apply_mode'],'selector')
+        self.assertNotIn('exit_ip',s.state)
+        self.assertNotIn('request_latency',s.state)
+        self.assertEqual(s.next_health,0)
+        self.fw.assert_not_called()
+
     def test_strict_lock_and_close_before_selector_then_wait_for_rechecks(self):
         s=self.s
         cfg=self.request(main_mode='fixed',main_id='mainB')
@@ -153,9 +169,20 @@ class Session(unittest.TestCase):
 
 class LocalSite(fixture.Endpoint):
     def do_GET(self):
-        if self.path!='/geoip':
+        if self.path=='/'+self.server.exit_ip+'/json':
+            self.server.lookup_path=self.path
+            body=json.dumps({'ip':self.server.exit_ip,'city':'Fixture City','loc':'40.5,-74.5'}).encode()
+        elif self.path=='/geoip':
+            self.server.geo_attempts=getattr(self.server,'geo_attempts',0)+1
+            if getattr(self.server,'transient',False):
+                self.server.transient=False
+                self.send_response(503)
+                self.send_header('Content-Length','0')
+                self.end_headers()
+                return
+            body=json.dumps({'ip':self.server.exit_ip}).encode()
+        else:
             return super().do_GET()
-        body=json.dumps({'ip':self.server.exit_ip}).encode()
         self.send_response(200)
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
@@ -184,6 +211,9 @@ class RealSupervisor(unittest.TestCase):
         original=monitor.request_via
         def client(port,url,*args,**kw):
             self.assertEqual(port,17532)
+            if url.startswith('https://ipinfo.io/'):
+                self.assertEqual(url,'https://ipinfo.io/'+site.exit_ip+'/json')
+                url=url.replace('https://ipinfo.io/','https://'+host+'/')
             self.assertTrue(url.startswith('https://'+host+'/'))
             return original(core.health,url,*args,**kw)
         self.enterContext(patch.object(monitor,'request_via',client))
@@ -234,6 +264,28 @@ class RealSupervisor(unittest.TestCase):
         self.assertTrue(s.strict_confirm(token))
         s.result('health',monitor.probe('https://'+host+'/health','offline.test',4),None)
         self.assertEqual(s.mode,'live')
+        # An explicit address lookup goes through the real three SOCKS hops.
+        core.events.clear()
+        s.auto_ipinfo()
+        self.assertEqual(s.job.call_args.args[0],'ipinfo')
+        s.result('ipinfo',s.job.call_args.args[1](),None)
+        self.assertEqual(site.lookup_path,'/8.8.8.8/json')
+        self.assertEqual(s.state['ipinfo']['source'],'IPinfo.io')
+        self.assertEqual(s.state['ipinfo']['lat'],40.5)
+        self.assertIn(('postA',site.server_address),core.events)
+        # A temporary HTTP 503 followed by a valid renewal uses the same PID
+        # and must not touch the forwarder's firewall.
+        first=site.geo_attempts
+        site.transient=True
+        s.exit_request='retry'
+        s.auto_exit()
+        self.assertEqual(s.job.call_args.args[0],'exitip_auto')
+        s.result('exitip_auto',s.job.call_args.args[1](),None)
+        self.assertEqual(site.geo_attempts,first+2)
+        self.assertFalse(s.state['strict_exit']['blocked'])
+        self.assertEqual(s.mode,'live')
+        self.assertEqual(s.child.pid,core.pid)
+        self.assertEqual([c.args[1] for c in applied.call_args_list],['live'])
         core.main.update(post_mode='fixed',post_id='postB')
         next_settings={'main':dict(main,post_mode='fixed',post_id='postB')}
         s.reload(cfg=next_settings)

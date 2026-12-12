@@ -77,6 +77,7 @@ globalThis.removeEventListener=(k,fn)=>handlers[k]=(handlers[k]||[]).filter(x=>x
  assert(run("calls.every(c=>c.object==='iproxy'&&c.method==='status')"),'standalone requested config or a mutating RPC');
  if(kind==='exit'||kind==='all')assert(q('.ip-mini-'+kind).textContent.includes(run('geo.ip')));
  const before=statusCount();await sampler().fn();await flush();assert.equal(statusCount(),before+1);
+ document.hidden=true;await sampler().fn();await flush();assert.equal(statusCount(),before+1,'hidden standalone polled');document.hidden=false;
  await click('运行正常 · 打开 iProxy 总开关设置');
  assert.equal(opened[0],'https://router.example.test/cgi-bin/luci/admin/services/iproxy?iproxy-settings=basic');
  // No opener exists: the independent view continues its own timer.

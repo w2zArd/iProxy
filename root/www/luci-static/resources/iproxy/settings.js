@@ -91,7 +91,7 @@ var tabs = {
 var roles = {pre:'前置',main:'主线路',post:'后置（落地出口）'};
 var actions = {global:'按全局分流',proxy:'强制中转',direct:'直连',block:'禁止外网'};
 var defaults = {
-	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
+	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',strict_interval:'0',confirm_retry:'1',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',device_default:'global',
 	pre:'0',post:'0',pre_mode:'auto',main_mode:'auto',post_mode:'fixed',
 	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',
 	socks_lan:'0',socks_port:'1080',dns:'https://1.1.1.1/dns-query',region:'none',region_mode:'combined',region_update:'1',region_hours:'24',
@@ -638,11 +638,13 @@ return baseclass.extend({
 		function basic() {
 			return box('',header('常规设置'),
 				card(flag(main,'enabled','iProxy 总开关','关闭总开关将解除断网保护。需要保留保护时，请只停止核心。'),
-                    flag(main,'auto_exitip','连接成功后自动检测公网出口','路由器在新链路就绪后经代理查询 IP.SB。严格模式下始终检测并重试。',true),
-                    flag(main,'ipinfo_enabled','IPinfo.io 归属地信息','出口确认后，路由器经代理查询 IPinfo.io。查询失败不影响放行。地图由浏览器点击后加载。'),
-                    flag(main,'strict_exit','严格出口确认','首次启用或出口变化时，受管设备会暂停上网。回到首页「公网出口」核对地址，点击「确认本次放行」。检测失败时保持锁定并重试。定期复检无法保证两次检测之间地址不变。',true),
-                    on(main,'auto_exitip')&&!on(main,'strict_exit')?flag(main,'exit_retry','公网出口检测失败自动重试','仅重试最终代理出口查询；停止或切换线路后取消旧任务。',true):null,
-                    (on(main,'auto_exitip')&&on(main,'exit_retry')||on(main,'strict_exit'))?line('公网出口重试间隔','严格模式也使用此间隔进行周期复检。',select(main,'exit_retry_seconds','公网出口重试间隔',[[15,'15 秒'],[30,'30 秒'],[60,'60 秒'],[120,'2 分钟'],[300,'5 分钟']]),'ips-with-input'):null,
+                    flag(main,'auto_exitip','连接成功后自动检测公网出口',on(main,'strict_exit')?'严格模式始终复检出口。此开关只影响普通模式。':'连接或换线后经代理查询 IP.SB。普通模式查到地址后停止定时查询，查询失败不会锁网。',true),
+                    flag(main,'ipinfo_enabled','IPinfo.io 归属地信息','路由器经代理查询 IPinfo.io。若查询失败，显示同一地址的 IP.SB 信息。定位不影响放行，地图需手动加载。'),
+                    flag(main,'strict_exit','严格出口确认','首次使用、出口变化或无法核实地址时暂停受管设备联网。在首页「公网出口」核对新旧地址，点击「确认本次放行」。地址不明时请点「检测 IP / DNS」重试。',true),
+                    on(main,'strict_exit')?line('严格出口复检间隔','已确认后仍按此周期核对 IP.SB。间隔越长，发现出口变化可能越晚。',select(main,'strict_interval','严格出口复检间隔',[[0,'沿用失败重试间隔（兼容旧配置）'],[60,'1 分钟'],[120,'2 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟']]),'ips-with-input'):null,
+                    flag(main,'confirm_retry','短暂故障时再检测一次','仅当线路已放行时，健康检查或严格出口复检失败可短暂保留连接并复试一次。检测到地址变化立即锁定。关闭后首次失败即按保护策略处理。'),
+                    on(main,'auto_exitip')&&!on(main,'strict_exit')?flag(main,'exit_retry','公网出口检测失败自动重试','仅在查询失败后重试。成功、停止或换线后结束本轮重试。',true):null,
+                    (on(main,'auto_exitip')&&on(main,'exit_retry')||on(main,'strict_exit'))?line('公网出口失败重试间隔',on(main,'strict_exit')?'无法确认时保持锁定并重试，重新查到已确认地址且链路正常后自动放行。':'查询成功后不再重试。',select(main,'exit_retry_seconds','公网出口失败重试间隔',[[15,'15 秒'],[30,'30 秒'],[60,'60 秒'],[120,'2 分钟'],[300,'5 分钟']]),'ips-with-input'):null,
 					flag(main,'transparent','透明代理','接管下方局域网入口的 IPv4 流量。关闭后仅提供已启用的 SOCKS5 入口。',true),
 					protection(),
 					line('局域网入口设备','从系统设备中选择；请确认该设备实际接收客户端流量。',lanSelect(),'ips-with-input')),
@@ -797,6 +799,7 @@ return baseclass.extend({
             var issue=strictIssue(main,ctx.catalog);
             if(issue)return fail(issue.tab,issue.key,issue.message);
 			if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
+            if (!['0','60','120','300','600','900'].includes(m('strict_interval')))return fail('basic','strict_interval','请选择有效的严格出口复检间隔。');
 			if (!/^[A-Za-z0-9_.-]{1,15}$/.test(m('lan')) || ['lo','.','..'].indexOf(m('lan'))!==-1)
 				return fail('basic','lan','请填写有效的局域网设备名，最多 15 个字符。');
             for(var key of ['bootstrap_dns','bootstrap_fallback','node_dns','node_dns_fallback'])if(!bootstrapDNS(m(key)))return fail('policy',key,'请填写 IPv4 DNS 地址或 IPv4 形式的 TCP / DoH / DoT 端点，或留空。');

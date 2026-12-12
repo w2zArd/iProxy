@@ -152,7 +152,7 @@ class Selection(unittest.TestCase):
             self.assertFalse(daemon.state['healthy'])
 
     def test_rpcd_schema(self):
-        schema=json.loads(subprocess.check_output([BASE/'root/usr/libexec/rpcd/iproxy','list']))
+        schema=json.loads(subprocess.check_output(['sh',BASE/'root/usr/libexec/rpcd/iproxy','list']))
         self.assertEqual(schema['catalog'],dict(limit=0,offset=0))
         acl=json.loads((BASE/'root/usr/share/rpcd/acl.d/luci-app-iproxy.json').read_text())['luci-app-iproxy']
         self.assertIn('catalog',acl['read']['ubus']['iproxy'])

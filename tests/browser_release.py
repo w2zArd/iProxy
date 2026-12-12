@@ -14,8 +14,8 @@ with sync_playwright() as p:
     quality=page.locator('.ip-dns-quality')
     assert '8.3%' in quality.inner_text() and '未采集' in quality.inner_text()
     page.locator('.ip-dns-trend').wait_for()
-    assert page.title()=='iProxy 2.2.4-r1 · 离线交互预览'
-    assert 'iProxy 2.2.4-r1' in page.locator('.ip-end').inner_text()
+    assert page.title()=='iProxy 2.2.5-r1 · 离线交互预览'
+    assert 'iProxy 2.2.5-r1' in page.locator('.ip-end').inner_text()
     assert page.evaluate("calls.some(c=>c.object==='iproxy' && c.method==='status') && calls.some(c=>c.object==='uci' && c.method==='get' && c.config==='iproxy')")
     def button(label):
         return page.get_by_role('button',name=label,exact=True)

@@ -1,7 +1,9 @@
 """Per-path measurements. No website logs or credentials are exposed to LuCI."""
 import http.client
+import io
 import json
 import os
+import re
 import socket
 import ssl
 import struct
@@ -77,6 +79,10 @@ def summarize(snapshot, cfg, previous=None, pid=None):
     return stats,(t,up,down,current,next_totals)
 
 def paths(secret,cfg,labels=None):
+    # Reduced router Python builds may omit datetime. Missing timestamps
+    # must not make the route or the selected exit unreadable.
+    try:from datetime import datetime
+    except ImportError:datetime=None
     data=api(secret,'/proxies')['proxies']
     url=next((g['url'] for g in cfg['proxy-groups'] if g.get('url')), 'https://www.gstatic.com/generate_204')
     nodes,groups=[],[]
@@ -90,8 +96,13 @@ def paths(secret,cfg,labels=None):
             history=obj.get('history') or []
             info=obj
         delay=int(history[-1].get('delay') or 0) if history else 0
-        alive=info.get('alive') if history else None
-        return dict(delay=delay,alive=alive,history=[int(e.get('delay') or 0) for e in history[-10:]])
+        alive=bool(delay>0 and info.get('alive',True)) if history else None
+        sample=dict(delay=delay if alive else 0,alive=alive,history=[int(e.get('delay') or 0) for e in history[-10:]])
+        # A delayed /proxies snapshot must not replace a newer manual result.
+        if datetime and history and history[-1].get('time'):
+            try:sample['stamp']=datetime.fromisoformat(history[-1]['time'].replace('Z','+00:00')).timestamp()
+            except (AttributeError,ValueError,OSError,OverflowError,TypeError):pass
+        return sample
     def leaf(name):
         seen=set()
         while name in defs:
@@ -143,6 +154,65 @@ class ProbeFailure(OSError):
     def __init__(self,checks):
         self.checks=checks
         super().__init__('；'.join(checks[k]['message'] for k in ('https','dns') if not checks[k]['ok']))
+
+def _read_get_response(tls, packet, code, remaining):
+    """Keep the original wire bytes. A framed response is complete before TLS EOF."""
+    data=bytearray(packet)
+    limit=180000  # The media check only needs a bounded preview of large pages.
+
+    def more(required=True):
+        if len(data)>=limit:return False
+        tls.settimeout(remaining())
+        block=tls.recv(min(8192,limit-len(data)))
+        if not block and required:raise EOFError()
+        data.extend(block)
+        return bool(block)
+
+    def find(start,marker):
+        while (pos:=data.find(marker,start))<0:
+            start=max(start,len(data)-len(marker)+1)
+            if not more():return -1
+        return pos
+
+    end=find(0,b'\r\n\r\n')
+    if end<0:raise StageError('HTTPS 响应头过长')
+    pos=end+4
+    if code in (204,304):return bytes(data[:pos])
+    try:
+        headers=http.client.parse_headers(io.BytesIO(data[data.index(b'\r\n')+2:pos]))
+    except http.client.HTTPException:
+        raise StageError('HTTPS 响应头格式异常') from None
+    lengths=headers.get_all('Content-Length',[])
+    encodings=headers.get_all('Transfer-Encoding',[])
+    if headers.defects or len(lengths)+len(encodings)>1:
+        raise StageError('HTTPS 响应头格式异常')
+    if lengths:
+        size=lengths[0].strip()
+        if not re.fullmatch(r'[0-9]{1,20}',size):raise StageError('HTTPS 正文长度异常')
+        target=min(limit,pos+int(size))
+        while len(data)<target:more()
+        return bytes(data[:target])
+    if not encodings:
+        while more(False):pass  # Close-delimited response.
+        return bytes(data)
+    if encodings[0].strip().lower()!='chunked':raise StageError('HTTPS 传输编码不支持')
+    # Follow chunk boundaries so that a zero-chunk lookalike in a payload cannot
+    # prematurely finish a lookup. Include any trailers in the returned packet.
+    while pos<limit:
+        end=find(pos,b'\r\n')
+        if end<0:break
+        raw=data[pos:end].split(b';',1)[0].strip()
+        if not re.fullmatch(rb'[0-9a-fA-F]{1,16}',raw):raise StageError('HTTPS 分块长度异常')
+        size=int(raw,16)
+        if size==0:
+            final=find(end,b'\r\n\r\n')
+            if final>=0:return bytes(data[:final+4])
+            break
+        pos=end+2+size+2
+        while len(data)<pos and more():pass
+        if pos>limit:break
+        if data[pos-2:pos]!=b'\r\n':raise StageError('HTTPS 响应分块不完整')
+    return bytes(data)
 
 def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
     """Verify the full SOCKS route and TLS certificate. No direct retry."""
@@ -197,11 +267,7 @@ def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
                 code=int(status[1])
                 if method=='GET' and not headers_only:
                     stage='HTTPS 响应正文'
-                    while len(packet)<180000:
-                        tls.settimeout(remaining())
-                        part=tls.recv(8192)
-                        if not part:break
-                        packet+=part
+                    packet=_read_get_response(tls,packet,code,remaining)
                 return code,dict(connect_ms=round((a-start)*1000,1),tls_ms=round((b-a)*1000,1),
                                   wait_ms=round((c-b)*1000,1),ttfb_ms=round((c-start)*1000,1)),packet
     except StageError:raise
@@ -269,7 +335,7 @@ def probe(address,dns_host='example.org',timeout=6,fallback=''):
     return dict(stats,checks=checks)
 
 
-def retest(secret,cfg,workers=8,progress=None,cancel=None,timeout_ms=15000,port=17534):
+def retest(secret,cfg,workers=8,progress=None,cancel=None,timeout_ms=15000,port=17534,priority=None):
     # Explicit, bounded worker pool. Each task is a single proxy instance;
     # group-wide core APIs can fan out without respecting a local worker limit.
     url=next((g['url'] for g in cfg['proxy-groups'] if g.get('url')), 'https://www.gstatic.com/generate_204')
@@ -277,24 +343,43 @@ def retest(secret,cfg,workers=8,progress=None,cancel=None,timeout_ms=15000,port=
     q=urllib.parse.urlencode(dict(url=url,expected=204,timeout=timeout_ms))
     tasks=queue.Queue()
     for name in names:tasks.put(name)
-    lock=threading.Lock();errors={};results={};stats=dict(total=len(names),done=0,ok=0,failed=0,workers=max(1,min(16,int(workers),len(names) or 1)))
-    def report():
-        if progress:progress(dict(stats))
+    workers=1 if priority else max(1,min(16,int(workers),len(names) or 1))
+    lock=threading.Lock();errors={};results={};stats=dict(total=len(names),done=0,ok=0,failed=0,workers=workers)
+    def report(name=None):
+        if progress:
+            update=dict(stats)
+            # Only one small delta per completed request. Don't copy a growing
+            # results map or wait for a slow sibling before publishing a sample.
+            if name is not None:update['sample']=(name,results[name])
+            progress(update)
     def work():
         while not (cancel and cancel()):
             try:name=tasks.get_nowait()
             except queue.Empty:return
+            if priority:
+                # A single-session plan must yield to health/exit checks
+                # between nodes, even in a large batch of unavailable nodes.
+                pause,busy=priority
+                while True:
+                    if cancel and cancel():return
+                    if not pause.is_set():
+                        busy.set()
+                        if not pause.is_set():break
+                        busy.clear()
+                    time.sleep(.1)
             try:
                 result=api(secret,'/proxies/'+urllib.parse.quote(name,safe='')+'/delay?'+q,timeout=timeout_ms/1000+4,port=port)
                 ok=int(result.get('delay',0))>0;reason='' if ok else '无有效延迟'
             except APIError as ex:ok=False;reason='核心 HTTP %d：线路检测失败'%ex.status
             except (TimeoutError,socket.timeout):ok=False;reason='检测超时'
             except Exception:ok=False;reason='检测请求失败'
+            finally:
+                if priority:busy.clear()
             with lock:
                 if not ok:errors[name]=reason
-                results[name]=dict(alive=ok,delay=int(result.get('delay',0)) if ok else 0,error=reason)
+                results[name]=dict(alive=ok,delay=int(result.get('delay',0)) if ok else 0,error=reason,stamp=time.time())
                 stats['done']+=1;stats['ok' if ok else 'failed']+=1
-                report()
+                report(name)
     report()
     threads=[threading.Thread(target=work,daemon=True) for _ in range(stats['workers'])]
     for t in threads:t.start()

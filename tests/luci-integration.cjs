@@ -100,13 +100,20 @@ const st={
 };
 const geo={ip:'203.0.113.18',country:'United States',country_code:'US',region:'New York',city:'Brooklyn',isp:'Example Fiber',asn:64512};
 const writes=[],calls=[];
-let exitSequence=0;
+let exitSequence=0, fallbackGeo=false;
+function updateGeo(stamp=Math.floor(Date.now()/1000)){
+  const data={ok:true,ip:geo.ip,city:'Brooklyn',region:'New York',country:'US',org:'AS64512 Example Fiber',
+      timezone:'America/New_York',lat:40.6794,lon:-73.9496,stamp};
+  st.ipinfo=cfg.main.ipinfo_enabled==='0'?{disabled:true}:fallbackGeo?
+      {...data,source:'IP.SB',warning:'IPinfo 查询已限流，暂用同一出口地址的 IP.SB 归属地。'}:
+      {...data,source:'IPinfo.io',hostname:'nyc.example.org',postal:'11216'};
+}
 function completeExit(){
   const check_id=String(++exitSequence),stamp=Math.floor(Date.now()/1000);
   st.exit_ip={ok:true,check_id,geo:structuredClone(geo),stamp,ms:207};
-  st.ipinfo=cfg.main.ipinfo_enabled==='0'?{disabled:true}:{ok:true,ip:geo.ip,city:'Brooklyn',region:'New York',country:'US',
-      hostname:'nyc.example.org',org:'AS64512 Example Fiber',postal:'11216',timezone:'America/New_York',lat:40.6794,lon:-73.9496,stamp};
+  updateGeo(stamp);
   if(st.strict_exit?.enabled){
+    st.exit_ip.next_check_at=stamp+(+cfg.main.strict_interval||+cfg.main.exit_retry_seconds||60);
     const approved=st.strict_exit.approved,blocked=approved!==geo.ip;
     st.strict_exit={enabled:true,blocked,approved,current:geo.ip,stamp,challenge:blocked?check_id.padStart(32,'0'):null,reason:blocked?'请核对本次出口地址':'出口与已确认地址一致'};
   }
@@ -153,6 +160,33 @@ function capacities(tr){
   if(items.some(i=>i.sessions)&&cfg.main.capacity_quiet!=='0')notes.push('已关闭并发拨号');
   return {items,quiet,message:notes.join(' · ')};
 }
+let probeSequence=0,probeKey=null;
+function mockProbe(online){
+  const key=online?'probe':'standalone';
+  if(!!st.running!==online)return {ok:false,message:'模拟核心状态已变化'};
+  if(!st[key]?.running){
+    probeKey=key;
+    st[key]={check_id:String(++probeSequence),running:true,done:0,total:nodes.length,workers:4,ok:0,failed:0,message:'准备检测'};
+  }
+  return {ok:true,pending:true,check_id:st[key].check_id,message:'已提交模拟检测'};
+}
+function progressProbe(){
+  const p=st[probeKey];
+  if(!p?.running)return;
+  if((probeKey==='probe')!==!!st.running){p.running=false;p.error=true;p.message='核心状态已变更';return;}
+  const stop=Math.min(p.total,p.done+Math.ceil(p.total/2));
+  for(;p.done<stop;p.done++){
+    const n=nodes[p.done],delay=n.delay?n.delay+3:0;
+    const sample={delay,alive:delay>0,history:[...n.history.slice(-5),delay],stamp:Math.floor(Date.now()/1000)};
+    if(!delay)sample.error='检测超时';
+    if(st.running&&n.current){n.demoPath=sample;delete n.independent;}
+    else {n.independent=sample;delete n.demoPath;}
+    p[delay?'ok':'failed']++;
+  }
+  p.running=p.done<p.total;
+  p.message=p.running?'模拟检测中':'检测完成，'+p.ok+' / '+p.total+' 可用';
+  if(!p.running)probeKey=null;
+}
 let committed=structuredClone(cfg);
 let writable=true, dirty=false;
 function reply(req) {
@@ -161,12 +195,13 @@ function reply(req) {
   calls.push({object,method,config:args.config,scope:args.scope,target:args.object});
   if (object==='session') result={access:writable};
   if (object==='iproxy') {
-    if (method==='status') {const tr=traffic();result={...st,traffic:tr,capacity:capacities(tr)};}
+    if (method==='status') {progressProbe();const tr=traffic();result={...st,traffic:tr,capacity:capacities(tr)};}
+    else if (method==='probe'||method==='standalone_probe')result=mockProbe(method==='probe');
     else if (method==='catalog') {
       const offset=Number(args.offset)||0, limit=Math.min(100,Number(args.limit)||100);
       const entries=nodes.slice(offset,offset+limit).map(n=>({...n,kind:'node',
         current_roles:n.current?[n.role]:[],
-        paths:{[n.role]:{delay:n.delay,alive:n.alive,history:n.history}}}));
+        paths:!st.running||n.independent?{}:{[n.role]:n.demoPath||{delay:n.delay,alive:n.alive,history:n.history}}}));
       result={nodes:entries,total:nodes.length,offset,version:'c1e811fd0f3c9d1a67a5'};
     } else if (method==='interfaces') result={ok:true,interfaces:[{name:'br-lan',kind:'bridge',up:true,ipv4:['192.168.0.2/24']},{name:'eth0',kind:'ether',up:true,ipv4:['192.168.0.2/24']},{name:'pppoe-wan',kind:'ppp',up:false,ipv4:[]}]};
     else if (method==='exitconfirm') { if(st.strict_exit?.challenge===args.challenge&&st.strict_exit?.current){st.strict_exit={...st.strict_exit,blocked:!st.healthy,approved:st.strict_exit.current,challenge:null,reason:'本次出口已手动确认'};result={ok:true,message:'模拟确认成功'};}else result={ok:false,message:'模拟确认已过期'}; }

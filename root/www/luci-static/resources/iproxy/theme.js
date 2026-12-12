@@ -140,6 +140,9 @@ dialog.ip-shell[open]{display:flex;flex-direction:column}
 .ip-node .ip-nodename{font-size:14px;font-weight:630;flex:1}
 .ip-node .ip-pill{font-size:11px;line-height:1.4;border-radius:5px;padding:2px 6px}
 .ip-node .ip-row{flex-wrap:nowrap;gap:4px}
+.ip-node .ip-row.ip-node-test{flex-wrap:wrap}
+.ip-node-test .ip-pill{max-width:100%;overflow-wrap:anywhere}
+.ip-info-card .ip-warn,.ip-node .ip-muted,.ip-retry-note,.ip-interruption{font-size:12px;overflow-wrap:anywhere}
 .ip-node .ip-check{background:var(--orange);color:#4a2415;display:grid;place-items:center;border-radius:50%;width:17px;height:17px;flex-shrink:0}
 .ip-node .ip-check .ip-icon{width:12px;height:12px;stroke-width:3}
 .ip-node .ip-protocol{font-size:11px;font-weight:650;letter-spacing:.3px;color:#b4c4d1}

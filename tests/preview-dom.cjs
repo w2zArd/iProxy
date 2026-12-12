@@ -45,7 +45,7 @@ class Node {
 }
 class Option extends Node{constructor(label,value){super('option');this.textContent=label;this.value=String(value)}}
 const root=new Node('body'),ids={};
-for (const id of ['mount','fault','retry','check','reset','example','exampleNote'])root.append(ids[id]=new Node(id==='mount'?'div':'button'));
+for (const id of ['mount','fault','retry','check','geoFallback','reset','example','exampleNote'])root.append(ids[id]=new Node(id==='mount'?'div':'button'));
 const document={body:root,getElementById:i=>ids[i],createTextNode:s=>Object.assign(new Node('#text',null,3),{data:String(s)}),createElement:s=>new Node(s),createElementNS:(ns,s)=>new Node(s,ns),createDocumentFragment:()=>new Node('#fragment',null,11),querySelector:s=>root.querySelector(s)}
 // Drive polls by hand so tests can count active timers and status calls exactly.
 const timers=new Map(),preferences=new Map();let clockHandle;const sampler=()=>[...timers].find(([id])=>id!==clockHandle)?.[1]
@@ -154,6 +154,13 @@ function mapChecks(){
 ;(async()=>{
  await run(src);await flush()
  assert.match(q('.ip-info-card').textContent,/IPinfo.io.*New York.*Brooklyn.*AS64512.*nyc.example.org.*11216.*America\/New_York/)
+ assert(statusCount()<10,'offline startup should not replay network polls to fill charts')
+ const quietStart=statusCount();document.hidden=true;await run('update()');document.hidden=false
+ assert.equal(statusCount(),quietStart,'hidden dashboard polled')
+ ids.geoFallback.click();await flush()
+ assert.match(q('.ip-info-card').textContent,/IP\.SB · 备用归属地.*限流.*Brooklyn/);assert(q('.ip-geo-map'))
+ assert.doesNotMatch(q('.ip-info-card').textContent,/nyc\.example\.org/)
+ ids.geoFallback.click();await flush();assert.match(q('.ip-info-card').textContent,/IPinfo\.io · 代理出口/)
  assert.equal(q('.ip-coordinates').textContent,'40.6794 N, 73.9496 W')
  assert.match(q('.ip-geo-map').textContent,/在 Google 地图中打开.*离线示意图/);assert(!q('iframe'))
  mapChecks()
@@ -161,7 +168,7 @@ function mapChecks(){
  assert.equal(preferences.size,0)
  assert.equal(q('.ip-sample-select').value,'2')
  assert.deepEqual(q('.ip-sample-select').querySelectorAll('option').map(n=>n.value),['1','2','5','10','30'])
- assert.match(q('.ip-end').textContent,/2\.2\.4-r1/)
+ assert.match(q('.ip-end').textContent,/2\.2\.5-r1/)
  assert.match(q('.ip-exit-dns').textContent,/198\.51\.100\.40/)
  assert.match(q('.ip-dns-quality').textContent,/P50|P95/);assert.match(q('.ip-dns-quality').textContent,/8.3%/);assert.match(q('.ip-dns-quality').textContent,/缓存命中率未采集/)
  const dnsCard=q('.ip-dns-quality'),dnsPlot=q('.ip-dns-trend');await run('update()');assert.equal(q('.ip-dns-quality'),dnsCard);assert.equal(q('.ip-dns-trend'),dnsPlot)
@@ -246,7 +253,14 @@ function mapChecks(){
    if(mode==='split')assert(q('.ip-privacy').textContent.includes('已排除'))
  }
  // Strict validation runs before writing UCI. The same test guards picker-only saves.
- await click('设置');field('strict_exit').click();await click('保存并应用')
+ await click('设置');assert.match(q('.ips-pane').textContent,/普通模式.*停止定时查询/)
+ assert.equal(field('confirm_retry').getAttribute('aria-checked'),'true')
+ field('strict_exit').click()
+ assert.equal(field('strict_interval').value,'0')
+ assert.deepEqual(field('strict_interval').querySelectorAll('option').map(n=>String(n.value)),['0','60','120','300','600','900'])
+ change('strict_interval','300');field('confirm_retry').click();assert.equal(field('confirm_retry').getAttribute('aria-checked'),'false')
+ change('exit_retry_seconds','30');assert.equal(field('strict_interval').value,'300')
+ await click('保存并应用')
  assert.match(q('.ips-bad').textContent,/流媒体/);await click('流媒体');field('stream').click()
  await click('保存并应用');assert.match(q('.ips-bad').textContent,/前置.*iProxy 自定义/)
  assert(!run('committed.main.strict_exit'));await click('取消')
@@ -280,6 +294,9 @@ function mapChecks(){
  run('finish()')
  for(let i=0;i<20&&!q('[aria-label="确认本次放行"]');i++)await new Promise(resolve=>setTimeout(resolve,100))
  assert(q('[aria-label="确认本次放行"]'),'short poll did not obtain new confirmation')
+ assert.match(q('.ip-public').textContent,/上次已确认 198\.51\.100\.80/)
+ await click('隐藏 IP');assert(!q('[aria-label="确认本次放行"]'))
+ assert.doesNotMatch(q('.ip-public').textContent,/198\.51\.100\.80|203\.0\.113\.18|Brooklyn/);await click('显示 IP 并核对')
  assert.equal(run('ipReads'),0);assert.equal(count('dnscheck'),initialDNS)
  await click('确认本次放行')
  assert(!q('[aria-label="确认本次放行"]'));assert.match(q('.ip-state-button').textContent,/锁定/)
@@ -287,6 +304,12 @@ function mapChecks(){
  await run("st.healthy=true;st.strict_exit.blocked=false;update()");await flush()
  assert.equal(run('ipReads'),1);assert.equal(count('dnscheck'),initialDNS+1)
  assert.equal(probeCalls().length,scans)
+ assert.match(q('.ip-public').textContent,/下次出口复检/)
+ const previousCard=q('.ip-info-card')
+ await run("st.exit_ip={pending:true,check_id:'renewal'};update()")
+ assert.equal(q('.ip-info-card'),previousCard);assert.match(q('.ip-public').textContent,/正在复检，显示上次已确认地址/)
+ assert.equal(root.querySelectorAll('.ip-addr').length,2)
+ await run("completeExit();update()");assert.equal(q('.ip-info-card'),previousCard);assert.equal(run('ipReads'),1)
  // Reuse an ordinary in-flight probe. A MEDIA-only change cannot cause a recheck.
  await run("delete st.strict_exit;st.exit_ip={check_id:'merged',pending:true};update()")
  await click('检测 IP / DNS');assert.equal(count('exitip'),beforeExit+1)
@@ -305,9 +328,66 @@ function mapChecks(){
  assert.equal(probeCalls().length,scans)
  await run("st.healthy=false;st.forwarding_locked=false;st.dns_transport_note='复查出口 DNS';update()")
  assert.match(q('.ip-head').textContent,/线路复检中/);assert.match(q('.ip-exit-dns').textContent,/复查出口 DNS/)
+ const sameRouteDNS=count('dnscheck'),sameRouteIP=run('ipReads')
+ await run("st.healthy=true;delete st.forwarding_locked;st.last_check_retry='14:00:02 · HTTPS 复检通过';st.last_interruption='13:01:00 · DNS 超时';update()")
+ assert.equal(count('dnscheck'),sameRouteDNS);assert.equal(run('ipReads'),sameRouteIP)
+ assert.match(q('.ip-retry-note').textContent,/复检通过/);assert.match(q('.ip-interruption').textContent,/上次中断.*DNS 超时/)
+ await click('网络拓扑');assert.match(q('.ip-topology').textContent,/上次中断.*DNS 超时/);await click('关闭')
+ await run("st.healthy=false;st.guard=st.guard_bound=false;update()")
+ assert.doesNotMatch(q('.ip-head').textContent,/锁定/);assert.match(q('.ip-head').textContent,/未保护/)
+ await run("st.healthy=true;st.guard=st.guard_bound=true;update()")
+ await measurements()
  console.log('PASS strict preflight, reload without restart, post-switch recheck, pending merge, expedited retry, 30s sampler + prompt status, strict pre-health approval, deferred browser and DNS, MEDIA isolation, stale responses discarded.')
  assert.deepEqual([...preferences.keys()].sort(),["iproxy.hide.ip","iproxy.sample.seconds"])
  console.log('PASS switchable offline examples: 6 passed, partial, no site, multiple addresses, OS and timing warnings.')
  console.log('PASS generated preview under Node with simulated DOM: dashboard, privacy score + tooltip + details, 3 shared mini windows, IP masking, 5 sample intervals + single poll, topology + timing states, DNS/chain settings, drafts, landing selection and UCI commit, score reset on route change, stop/recover, restart during RPC and expiration, logs.')
  process.exit(0)
 })().catch(e=>{console.error(e);process.exit(1)})
+
+async function measurements(){
+ const card=name=>q('.ip-nodes').querySelectorAll('.ip-node').find(n=>n.getAttribute('aria-label')===name)
+ const tab=q('.ip-sample-select');tab.value='30';tab.fire('change');await flush()
+ await click('节点选择')
+ assert.match(card('深圳 · 入口').textContent,/前置 12 ms/)
+ assert.match(card('日本 · 东京 02').textContent,/64 ms/)
+ assert(q('[aria-label="独立测速"]').disabled)
+ const checked=count('probe'),beforeCount=statusCount(),catalog=count('catalog')
+ // Simulate a delayed task acknowledgement. The old completion must not
+ // terminate the new task or trigger an unnecessary catalog fetch.
+ run(`window.pendingResult=mocked;mocked=(spec,args)=>{
+   if(spec.method!=='status')return pendingResult(spec,args)
+   const oldKey=probeKey;probeKey=null
+   const r=pendingResult(spec,args);probeKey=oldKey;mocked=pendingResult
+   r.probe={running:false,check_id:'previous',message:'过期结果'};return r
+ }`)
+ const probe=q('[aria-label="检测线路"]')
+ probe.click();probe.click();await flush()
+ assert.equal(count('probe'),checked+1);assert(probe.disabled)
+ assert.doesNotMatch(q('.ip-msg').textContent,/过期结果/);assert.equal(count('catalog'),catalog)
+ assert.equal(timers.size,2);assert.equal(sampler().ms,2000)
+ await sampler().fn();await flush()
+ assert.match(q('.ip-msg').textContent,/9 \/ 18.*可用.*失败/)
+ assert.match(card('日本 · 东京 02').textContent,/67 ms/);assert.match(card('香港 Reality 01').textContent,/独立 59 ms/)
+ assert.equal(count('catalog'),catalog+1)
+ await sampler().fn();await flush()
+ assert.match(q('.ip-msg').textContent,/检测完成.*16 \/ 18/)
+ assert.equal(count('catalog'),catalog+2);assert.equal(statusCount(),beforeCount+3)
+ assert.equal(sampler().ms,30000);assert(!probe.disabled)
+ assert.match(card('日本 · 大阪 03').textContent,/检测失败.*检测超时/)
+ const sort=q('[aria-label="排序方式"]');sort.value='delay';sort.fire('change')
+ assert.equal(q('.ip-nodes').children[1],card('深圳 · 入口'))
+ assert.equal(q('.ip-nodes').children[2],card('中国台湾 · 台北'))
+ await click('后置落地')
+ assert.match(card('日本 · 东京 02').textContent,/主线路 67 ms/)
+ await click('取消')
+ ids.fault.click();await flush();await click('节点选择')
+ assert(q('[aria-label="检测线路"]').disabled)
+ await click('独立测速');assert.equal(count('standalone_probe'),1);assert.equal(sampler().ms,2000)
+ await sampler().fn();await flush()
+ assert.match(card('日本 · 东京 02').textContent,/独立 67 ms/);assert.equal(sampler().ms,30000)
+ await click('独立测速');await click('取消')
+ assert.equal(sampler().ms,30000);assert.equal(timers.size,2)
+ const before=count('catalog');await sampler().fn();await flush()
+ assert.equal(count('catalog'),before,'closed picker loaded results')
+ console.log('PASS 2.2.5 automatic vs strict settings, IPinfo fallback, approved same-route renewal, no hidden sampling or needless browser checks, interruption history, task ID, double click, progress, bounded catalog refresh, latency sorting, roles and independent tests, sampler restoration and dialog cleanup.')
+}

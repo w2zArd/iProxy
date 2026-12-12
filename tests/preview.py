@@ -8,7 +8,7 @@ html="""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>iProxy 2.2.4-r1 · 离线交互预览</title>
+<title>iProxy 2.2.5-r1 · 离线交互预览</title>
 <style>
 body{margin:0;padding:18px 12px 30px;background:#0a121b;font:14px/1.5 Arial,"Microsoft YaHei",sans-serif;color:#e5eef6}
 main{max-width:1000px;margin:0 auto}
@@ -21,9 +21,9 @@ main{max-width:1000px;margin:0 auto}
 @media(max-width:600px){body{padding:8px 5px}.demo-top{padding:8px}}
 </style></head>
 <body><main>
-<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.4-r1</div>
+<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.5-r1</div>
 <div class="demo-desc">数据均为模拟。将鼠标移到「公网出口」的提示上查看建议，点击「伪装检测」查看明细。请勿输入真实订阅或密码。</div></div>
-<div><button id="retry" type="button">模拟严格出口重试</button> <button id="check" type="button">模拟 DNS 超时</button> <button id="fault" type="button">模拟核心退出</button> <button id="reset" type="button">重置示例</button></div></div>
+<div><button id="retry" type="button">模拟严格出口重试</button> <button id="geoFallback" type="button">模拟 IPinfo 限流</button> <button id="check" type="button">模拟 DNS 超时</button> <button id="fault" type="button">模拟核心退出</button> <button id="reset" type="button">重置示例</button></div></div>
 <div class="demo-top" style="justify-content:flex-start"><label for="example">伪装检测示例</label>
 <select id="example"><option value="warning">系统与握手提示</option><option value="clean">六项一致</option><option value="partial">部分站点无响应</option><option value="split">多个公网出口</option><option value="empty">全部超时</option></select>
 <span class="demo-desc" id="exampleNote" role="status">切换示例后，请查看下方「公网出口」。</span></div>
@@ -82,7 +82,11 @@ function reroute(){
     st.message=st.healthy?'出口及 DNS 正常':live?'模拟节点超时，等待恢复。':lock?'核心已停止，受管设备仍被拦截。':'服务已暂停。';
     st.checks={stamp:Math.floor(Date.now()/1000),https:{ok:st.healthy,ms:207,message:st.healthy?'HTTP 204':'连接超时'},
         dns:{ok:st.healthy&&!failedDNS,ms:failedDNS?1000*+(c.test_timeout||6):68,message:failedDNS||!st.healthy?'DNS 检测超时':'已解析 '+(c.dns_test_host||'example.org')}};
-    if(failedDNS&&live){st.healthy=false;st.message='DNS 检测超时。请检查出口 DoH 和落地节点的连通性。';}
+    if(failedDNS&&live){
+        st.healthy=false;st.message='DNS 检测超时。请检查出口 DoH 和落地节点的连通性。';
+        st.last_interruption=new Date().toTimeString().slice(0,8)+' · DNS 检测超时';
+        if(c.confirm_retry!=='0')st.last_check_retry='DNS 复试仍然超时';
+    }
     const dnsKey=JSON.stringify([live,st.groups.map(g=>g.id),c.dns,c.dns_fallback,c.dns_optimize,c.dns_consistency,c.dns_quality_mode]);
     let samples=dnsPreviewKey===null?dnsDemoSamples:dnsPreviewKey===dnsKey?st.dns_quality.samples:[];
     if(live&&dnsPreviewKey!==null){const d=st.checks.dns;samples=[...samples,{stamp:st.checks.stamp,ms:d.ms,ok:d.ok,timeout:!d.ok}].slice(-40);}
@@ -143,7 +147,19 @@ for name,source in [('theme','iproxy/theme.js'),('config','iproxy/configuration.
     body=body.replace('link.href=s[1];',"link.title='仅模拟查询 · 离线模式';")
     if name=='demo':
         body=body.replace("link.href='https://ip.skk.moe/';","link.textContent='仅模拟查询 · 离线模式';")
-        body=body.replace('路由器经代理查询 IP.SB 和 IPinfo.io（可在设置中关闭归属地查询）。点击「检测 IP / DNS」后，本页还会在换线并放行后重测浏览器 IP（IP.SB）和出口 DNS（含 Akamai 观测）。伪装检测需单独发起。','预览不联网。点击「模拟严格出口重试」后可手动检测，再核对示例 IP 并确认放行。')
+        body=body.replace('路由器经代理向 IP.SB 查询出口 IP，并可向 IPinfo.io 查询该地址的归属地。点击「检测 IP / DNS」后，本页还会在换线并放行后重测浏览器 IP（IP.SB）和出口 DNS（含 Akamai 观测）。伪装检测需单独发起。','预览不联网。点击「模拟严格出口重试」后可手动检测，再核对示例 IP 并确认放行。')
+        # Seed chart data only in the preview, without driving the entire UI
+        # through 61 synthetic RPC calls, paints and synchronous layouts.
+        marker='app.root=root;'
+        if body.count(marker)!=1:
+            raise ValueError('Check dashboard chart seed against iproxy.js')
+        body=body.replace(marker,marker+"""
+        for(let i=60;i>0;i--){
+            const row=monitorSample({traffic:traffic()});
+            row.time-=i*app.interval*1000;
+            recordSample(app,row);
+        }
+""")
         body=body.replace('手动检测会访问 IPQuery、incolumitas 和 tls.peet.ws。浏览器按本机分流访问 IPQuery，查询站可见请求来源。','离线示例模拟纽约的 macOS 浏览器和 Linux 出口。正式插件需要手动发起检测。')
         body=body.replace('以下链接由当前浏览器打开，可能走不同线路。','预览中已停用以下外部链接。')
         body=body.replace("https://api.ip.sb/geoip","offline")
@@ -194,6 +210,13 @@ html+="""
         lastUpdate?.();
     };
     document.getElementById('check').onclick=()=>{failedDNS=!failedDNS;reroute();lastUpdate?.();};
+    const fallback=document.getElementById('geoFallback');
+    fallback.onclick=()=>{
+        fallbackGeo=!fallbackGeo;
+        fallback.textContent=fallbackGeo?'恢复 IPinfo':'模拟 IPinfo 限流';
+        if(st.exit_ip?.ok)updateGeo();
+        lastUpdate?.();
+    };
     document.getElementById('fault').onclick=()=>{stopped=!stopped;reroute();lastUpdate?.();};
     document.getElementById('reset').onclick=()=>location.reload();
     const scenario=document.getElementById('example');
@@ -206,13 +229,6 @@ html+="""
         note.textContent='已切换示例，结果见「公网出口」。';
         b.click();
     };
-    const original=Date.now;
-    const step=previewSeconds*1000;
-    let t=original()-60*step;
-    try{
-        Date.now=()=>t;
-        for(let i=0;i<61;i++){await update();t+=step;}
-    }finally{Date.now=original;}
     document.querySelector('[aria-label="检测 IP / DNS"]').click();
     // Finish the mock IP / DNS lookup before running the preview-only example.
     for(let i=0;i<50;i++){

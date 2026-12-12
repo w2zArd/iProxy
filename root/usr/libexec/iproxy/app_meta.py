@@ -1,5 +1,5 @@
 """Release identity shared by the service, subscription and health clients."""
-VERSION = '2.2.4-r1'
+VERSION = '2.2.5-r1'
 USER_AGENT = 'iProxy/' + VERSION.partition('-')[0]
 
 

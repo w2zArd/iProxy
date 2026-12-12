@@ -18,7 +18,7 @@ class IPInfoResponse(unittest.TestCase):
         with patch.object(monitor, 'request_via', return_value=(status, {}, packet)) as request:
             result = exitip.ipinfo(address)
         request.assert_called_once()
-        self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/json'))
+        self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/'+exitip.public_ip(address)+'/json'))
         method = request.call_args.args[2:] or (request.call_args.kwargs.get('method'),)
         self.assertEqual(method, ('GET',))
         return result
@@ -79,7 +79,7 @@ class IPInfoResponse(unittest.TestCase):
                 self.assertFalse(result['ok'])
                 self.assertTrue(result.get('message'))
                 request.assert_called_once()
-                self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/json'))
+                self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/'+A+'/json'))
 
 
 class IPInfoScheduling(unittest.TestCase):
@@ -102,7 +102,7 @@ class IPInfoScheduling(unittest.TestCase):
         with patch.object(monitor, 'request_via', return_value=(status, {}, packet)) as request:
             value = fn(*args)
         request.assert_called_once()
-        self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/json'))
+        self.assertEqual(request.call_args.args[:2], (17532, 'https://ipinfo.io/'+value[0][-1]+'/json'))
         return value
 
     def complete(self, *args, **kwargs):
