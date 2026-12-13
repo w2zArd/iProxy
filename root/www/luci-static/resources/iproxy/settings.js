@@ -91,16 +91,18 @@ var tabs = {
 var roles = {pre:'前置',main:'主线路',post:'后置（落地出口）'};
 var actions = {global:'按全局分流',proxy:'强制中转',direct:'直连',block:'禁止外网'};
 var defaults = {
-	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',strict_interval:'0',confirm_retry:'1',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',lan_access:'1',lan_auto:'1',lan_lock_access:'1',device_default:'global',
+	enabled:'0',auto_exitip:'1',ipinfo_enabled:'1',strict_exit:'0',strict_interval:'0',confirm_retry:'1',exit_retry:'1',exit_retry_seconds:'60',lan:'br-lan',transparent:'1',kill_switch:'1',kill_mode:'global',exit_strategy:'adaptive',exit_workers:'3',exit_timeout:'10',exit_hourly_limit:'60',dns_fallback_auto:'0',lan_access:'1',lan_auto:'1',lan_lock_access:'1',device_default:'global',
 	pre:'0',post:'0',pre_mode:'auto',main_mode:'auto',post_mode:'fixed',
-	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',
+	dns_optimize:'1',dns_consistency:'1',dns_quality_mode:'balanced',dns_cache_size:'auto',
 	socks_lan:'0',socks_port:'1080',dns:'https://1.1.1.1/dns-query',region:'none',region_mode:'combined',region_update:'1',region_hours:'24',
 	domain_whitelist:'0',sniff:'1',block_stun:'1',block_dot:'1',block_quic:'0',
 	stream:'0',stream_check:'0',unified_delay:'1',tcp_concurrent:'1',auto_update:'1',
 	capacity_auto:'1',capacity_quiet:'1',capacity_threshold:'85',capacity_cooldown:'60',capacity_reserve:'0',
-	log_level:'warning',dns_test_host:'example.org',probe_workers:'8',probe_timeout:'15',test_timeout:'6',update_hours:'12',test_url:'https://www.gstatic.com/generate_204',interval:'300',tolerance:'50'
+	test_fallback_auto:'1',log_level:'warning',dns_test_host:'example.org',probe_workers:'8',probe_timeout:'15',test_timeout:'6',update_hours:'12',test_url:'https://www.gstatic.com/generate_204',interval:'300',tolerance:'50'
 };
 
+var exitSources={ipify:'IPify',aws:'AWS CheckIP',ipsb:'IP.SB',icanhazip:'icanhazip',ifconfig:'ifconfig.me',ipinfo:'IPinfo'};
+Object.keys(exitSources).forEach(function(k){defaults['exit_source_'+k]='1';});
 ['pre','main','post'].forEach(function(r){
     var post=r==='post', d={policy:'inherit',timed:post?'0':'1',latency:post?'0':'1',fault:post?'0':'1',capacity:post?'0':'1',
         interval:post?'600':'300',ping:post?'300':'200',failures:post?'3':'2',cooldown:post?'120':'60',tolerance:post?'50':'30',probe:'15',strikes:'2'};
@@ -575,7 +577,7 @@ return baseclass.extend({
 				field('订阅或独立节点',select(row,'_source','限额来源',sourceOptions,function(){resetTarget(false);})),
 				field('限额节点',pick,'',true),
 				box('ips-wide ips-rate',amount('down_mbps','下载上限（Mbps）',true),amount('up_mbps','上传上限（Mbps）',true),amount('sessions','并发会话上限')),
-				box('ips-wide',hint('填 0 或留空表示不限。速率最多三位小数，会话数填整数。')),
+				box('ips-wide',hint('填 0 或留空表示不限。速率最多三位小数，会话数填整数。只统计经过对应代理节点的客户端逻辑连接，直连和系统旁路不计入节点限额。')),
 				textField(row,'pool','共享组（可选）','例如 东京住宅 A','多个节点共用同一份额度时，为共用额度的成员填写相同组名。各项上限取组内最小正值。',true));
 		}
 		function limits() {
@@ -638,16 +640,22 @@ return baseclass.extend({
 		function basic() {
 			return box('',header('常规设置'),
 				card(flag(main,'enabled','iProxy 总开关','关闭总开关将解除断网保护。需要保留保护时，请只停止核心。'),
-                    flag(main,'auto_exitip','连接成功后自动检测公网出口',on(main,'strict_exit')?'严格模式始终复检出口。此开关只影响普通模式。':'连接或换线后经代理查询 IP.SB。普通模式查到地址后停止定时查询，查询失败不会锁网。',true),
+                    flag(main,'auto_exitip','连接成功后自动检测公网出口',on(main,'strict_exit')?'严格模式始终复检出口。此开关只影响普通模式。':'连接或换线后经代理查询多个公网 IP 服务。普通模式查到地址后停止定时查询，查询失败不会锁网。',true),
                     flag(main,'ipinfo_enabled','IPinfo.io 归属地信息','路由器经代理查询 IPinfo.io。若查询失败，显示同一地址的 IP.SB 信息。定位不影响放行，地图需手动加载。'),
                     flag(main,'strict_exit','严格出口确认','首次使用、出口变化或无法核实地址时暂停受管设备联网。在首页「公网出口」核对新旧地址，点击「确认本次放行」。地址不明时请点「检测 IP / DNS」重试。',true),
-                    on(main,'strict_exit')?line('严格出口复检间隔','已确认后仍按此周期核对 IP.SB。间隔越长，发现出口变化可能越晚。',select(main,'strict_interval','严格出口复检间隔',[[0,'沿用失败重试间隔（兼容旧配置）'],[60,'1 分钟'],[120,'2 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟']]),'ips-with-input'):null,
+                    on(main,'strict_exit')?line('严格出口复检间隔','已确认后仍按此周期核对公网出口。间隔越长，发现出口变化可能越晚。',select(main,'strict_interval','严格出口复检间隔',[[0,'沿用失败重试间隔（兼容旧配置）'],[60,'1 分钟'],[120,'2 分钟'],[300,'5 分钟'],[600,'10 分钟'],[900,'15 分钟']]),'ips-with-input'):null,
                     flag(main,'confirm_retry','短暂故障时再检测一次','仅当线路已放行时，健康检查或严格出口复检失败可短暂保留连接并复试一次。检测到地址变化立即锁定。关闭后首次失败即按保护策略处理。'),
                     on(main,'auto_exitip')&&!on(main,'strict_exit')?flag(main,'exit_retry','公网出口检测失败自动重试','仅在查询失败后重试。成功、停止或换线后结束本轮重试。',true):null,
                     (on(main,'auto_exitip')&&on(main,'exit_retry')||on(main,'strict_exit'))?line('公网出口失败重试间隔',on(main,'strict_exit')?'无法确认时保持锁定并重试，重新查到已确认地址且链路正常后自动放行。':'查询成功后不再重试。',select(main,'exit_retry_seconds','公网出口失败重试间隔',[[15,'15 秒'],[30,'30 秒'],[60,'60 秒'],[120,'2 分钟'],[300,'5 分钟']]),'ips-with-input'):null,
 					flag(main,'transparent','透明代理','接管下方局域网入口的 IPv4 流量。关闭后仅提供已启用的 SOCKS5 入口。',true),
 					protection(),
+                    line('断网方式','选择性模式仅保留原有设备直连例外和已启用且满足条件的 IPv4 防火墙快速路径；核心直连、未知流量和普通 DNS 仍锁定。',select(main,'kill_mode','断网方式',[['global','全局断网（兼容原行为）'],['selective','选择性断网（内核快速路径）']]),'ips-with-input'),
 					line('局域网入口设备','从系统设备中选择；请确认该设备实际接收客户端流量。',lanSelect(),'ips-with-input')),
+                card(line('最终出口检测策略','所有服务通过当前代理，首个有效公网 IP 获胜；已返回的不同地址触发冲突。',select(main,'exit_strategy','最终出口检测策略',[['adaptive','智能竞速'],['parallel','并行竞速'],['serial','顺序检测']]),'ips-with-input'),
+                    line('最大并发检测数','单会话或容量受限线路自动降级。',integer(main,'exit_workers','最大并发检测数',1,6),'ips-with-input'),
+                    line('单次超时（秒）','整轮最多 20 秒，严格出口有效期不延长。',integer(main,'exit_timeout','单次超时',3,20),'ips-with-input'),
+                    line('每服务每小时请求上限','进程内滚动计数；不代表第三方官方配额。',integer(main,'exit_hourly_limit','每服务每小时请求上限',1,3600),'ips-with-input'),
+                    ...Object.keys(exitSources).map(function(k){return flag(main,'exit_source_'+k,exitSources[k],'允许作为公网 IP 检测服务。');})),
                 card(flag(main,'lan_access','允许局域网 IPv4 访问','仅放行已确认的内部网段，仍遵循系统防火墙及设备禁止规则。',true),
                     on(main,'lan_access')?flag(main,'lan_auto','自动识别本地网段','仅使用所选 LAN 设备实际直连的 RFC1918 IPv4 路由。'):null,
                     on(main,'lan_access')?flag(main,'lan_lock_access','断网锁定时保留局域网访问','锁定期间仍允许已确认内部 IPv4 服务，普通 DNS 不回退直连。'):null,
@@ -696,12 +704,14 @@ return baseclass.extend({
                     textField(main,'node_dns_fallback','备用节点 DNS','可选','支持 IPv4、tcp://IPv4、https://IPv4/dns-query、tls://IPv4。',true)),
                     notice('自动引导不会使用本机或回环 DNS；加密 DNS 必须通过证书校验。自动检测不一定能识别所有环境，旁路由可手动指定上级网关。')),
 				card(box('ips-form',field('出口 DNS（DoH）',dns,'普通 DNS 请求通过最终出口。请填写使用 IPv4 地址的 HTTPS DoH 链接。',true),
-					textField(main,'dns_fallback','备用出口 DNS（可选）','https://9.9.9.9/dns-query','同样通过最终出口，请使用 IPv4 地址的 HTTPS DoH 链接。',true)),
+					textField(main,'dns_fallback','备用出口 DNS（可选）','https://9.9.9.9/dns-query','同样通过最终出口，请使用 IPv4 地址的 HTTPS DoH 链接。',true),
+                    flag(main,'dns_fallback_auto','自动备用出口 DNS','仅未配置备用时使用另一独立 DoH 服务，仍经最终代理。')),
                     notice('受管客户端 DNS 不允许因解析失败自动回退到直连；此约束不受优化策略控制。引导与节点解析独立，直连设备与应用内 DNS 另有边界。')),
                 card(
                     line('防止 DNS 回退直连','受管普通 DNS 始终绑定最终代理组。',badge('始终开启')),
                     flag(main,'dns_optimize','解析速度优化','启用原生 Mihomo DNS 缓存配置；连接复用由内核管理。',true),
                     on(main,'dns_optimize')?line('优化倾向','平衡：LRU / 4096；速度：ARC / 8192；稳定：LRU / 8192（较大缓存、内核原生过期刷新）。不保证所有负载均提速。',select(main,'dns_quality_mode','优化倾向',{balanced:'综合平衡',speed:'解析速度优先',stable:'解析稳定性优先'}),'ips-with-input'):null,
+                    line('DNS 缓存容量','使用核心原生 TTL 与缓存算法。自动值随优化倾向变化；手动容量仅覆盖大小。',select(main,'dns_cache_size','DNS 缓存容量',{auto:'自动（按优化倾向）',1024:'1,024',2048:'2,048',4096:'4,096',8192:'8,192',16384:'16,384',32768:'32,768'}),'ips-with-input'),
                     flag(main,'dns_consistency','DNS 行为一致性检测','核对出口 DNS 配置绑定，展示真实延迟和外部递归解析器观测。不会改变 DNS 路径或伪造时序。'),
                     notice('质量统计复用健康探测，不代表全部客户端请求。缓存命中率没有可靠计数时显示未知。检测不能证明所有应用均无 DNS 泄漏，也不预测第三方代理识别结果。')),
                 card(
@@ -737,7 +747,8 @@ return baseclass.extend({
 				card(flag(main,'auto_update','自动更新订阅','按下方周期同步所有已启用的订阅。',true),
 					(on(main,'auto_update')||!number(get(main,'update_hours'),1,720))?line('更新周期（小时）','1–720 小时。',integer(main,'update_hours','更新周期（小时）',1,720),'ips-with-input'):null,
 					box('ips-form',textField(main,'test_url','检测地址',defaults.test_url,'请使用预期返回 HTTP 204 的 HTTPS 地址。',true),
-						textField(main,'test_fallback','备用检测地址（可选）','https://…','主检测失败时再尝试该 HTTPS 204 地址。',true),
+						textField(main,'test_fallback','自定义备用检测地址（可选）','https://…','主检测失败时经同一出口检测。留空使用下方自动备用策略。',true),
+                        flag(main,'test_fallback_auto','自动备用检测站','未填写自定义备用时，默认使用 Cloudflare HTTPS 204（主站为该地址时使用 Google）。两个站均失败仍按断网保护处理；证书错误不回退。'),
 						textField(main,'dns_test_host','DNS 检测域名',defaults.dns_test_host,'只填域名，不含协议和路径。'),
                         field('核心日志级别',select(main,'log_level','核心日志级别',{error:'错误',warning:'警告',info:'信息',debug:'调试'}),'仅影响核心诊断日志；调试日志较多。',true),
 						field('检测超时（秒）',integer(main,'test_timeout','检测超时（秒）',3,12),'3–12 秒。'),
@@ -803,7 +814,11 @@ return baseclass.extend({
 			function m(key) {return get(main,key);}
             var issue=strictIssue(main,ctx.catalog);
             if(issue)return fail(issue.tab,issue.key,issue.message);
-			if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
+			if (!['global','selective'].includes(m('kill_mode')))return fail('basic','kill_mode','请选择断网方式。');
+            if (!['adaptive','parallel','serial'].includes(m('exit_strategy')))return fail('basic','exit_strategy','请选择检测策略。');
+            for(var [k,lo,hi] of [['exit_workers',1,6],['exit_timeout',3,20],['exit_hourly_limit',1,3600]])if(!number(m(k),lo,hi))return fail('basic',k,'检测参数超出范围。');
+            if(!Object.keys(exitSources).some(k=>m('exit_source_'+k)==='1'))return fail('basic','exit_source_ipify','至少启用一个检测服务。');
+            if (!['15','30','60','120','300'].includes(m('exit_retry_seconds')))return fail('basic','exit_retry_seconds','请选择有效的公网出口重试间隔。');
             if (!['0','60','120','300','600','900'].includes(m('strict_interval')))return fail('basic','strict_interval','请选择有效的严格出口复检间隔。');
             var lanNetworks=entries(main.lan_networks);
             if(lanNetworks.length>64||lanNetworks.some(function(v){
@@ -819,6 +834,7 @@ return baseclass.extend({
             for(var key of ['bootstrap_dns','bootstrap_fallback','node_dns','node_dns_fallback'])if(!bootstrapDNS(m(key)))return fail('policy',key,'请填写 IPv4 DNS 地址或 IPv4 形式的 TCP / DoH / DoT 端点，或留空。');
 			if (!https(m('dns'),true)) return fail('policy','dns','请使用 IPv4 地址指定 HTTPS DoH 服务器，并包含路径。');
 			if (m('dns_fallback')&&!https(m('dns_fallback'),true)) return fail('policy','dns_fallback','备用 DNS 应为 IPv4 地址的 HTTPS DoH 链接，或留空。');
+            if (!['auto','1024','2048','4096','8192','16384','32768'].includes(m('dns_cache_size')))return fail('policy','dns_cache_size','请选择有效的 DNS 缓存容量。');
             if (!['balanced','speed','stable'].includes(m('dns_quality_mode'))) return fail('policy','dns_quality_mode','请选择有效的 DNS 优化倾向。');
 			if (!https(m('test_url'))) return fail('checks','test_url','请填写完整 HTTPS 地址，不含用户信息、空格或 # 片段。');
 			if (m('test_fallback')&&!https(m('test_fallback'))) return fail('checks','test_fallback','请填写有效的 HTTPS 地址，或留空。');

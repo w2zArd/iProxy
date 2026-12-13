@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 MODES = {'balanced': ('lru', 4096), 'speed': ('arc', 8192), 'stable': ('lru', 8192)}
 MAX_SAMPLES = 40
+CACHE_SIZES = ('auto','1024','2048','4096','8192','16384','32768')
 
 
 def options(main):
@@ -21,6 +22,9 @@ def options(main):
     optimize = str(main.get('dns_optimize', '1')) == '1'
     consistency = str(main.get('dns_consistency', '1')) == '1'
     algorithm, size = MODES[mode] if optimize else MODES['balanced']
+    capacity=main.get('dns_cache_size','auto') or 'auto'
+    if not isinstance(capacity,str) or capacity not in CACHE_SIZES:raise ValueError('DNS 缓存容量无效')
+    if capacity!='auto':size=int(capacity)
     return dict(mode=mode, optimize=optimize, consistency=consistency,
                 algorithm=algorithm, cache_size=size)
 

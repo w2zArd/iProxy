@@ -11,6 +11,17 @@ from urllib.parse import urlsplit
 ROLES = ('pre', 'main', 'post')
 REGIONS = ('CN','HK','TW','SG','US','JP')
 DEFAULT_TEST = 'https://www.gstatic.com/generate_204'
+SECONDARY_TEST = 'https://cp.cloudflare.com/generate_204'
+
+def health_fallback(main):
+    # Existing installations have no explicit fallback. An opt-out disables
+    # only the automatic default, not an explicitly configured alternate.
+    primary=main.get('test_url') or DEFAULT_TEST
+    explicit=main.get('test_fallback')
+    if explicit:return explicit if explicit!=primary else ''
+    if not flag(main,'test_fallback_auto',True):return ''
+    return DEFAULT_TEST if primary==SECONDARY_TEST else SECONDARY_TEST
+
 STREAM_DOMAINS = ('netflix.com nflxvideo.net nflximg.net nflxext.com nflxso.net '
                   'disneyplus.com disney-plus.net bamgrid.com dssott.com '
                   'youtube.com youtu.be ytimg.com googlevideo.com youtubei.googleapis.com '
@@ -89,9 +100,16 @@ def apply_clients(settings):
     return m
 
 def build(main, pools, secret):
+    import exit_race
+    try:exit_race.options(main)
+    except ValueError as exc:raise ConfigError(str(exc)) from None
+    if main.get('kill_mode','global') not in ('global','selective'):
+        raise ConfigError('断网保护模式无效')
     test = url(main.get('test_url') or DEFAULT_TEST)
     dns_url = url(main.get('dns') or 'https://1.1.1.1/dns-query', True)
     backup=main.get('dns_fallback','').strip()
+    if not backup and flag(main,'dns_fallback_auto',False):
+        backup='https://9.9.9.9/dns-query' if dns_url!='https://9.9.9.9/dns-query' else 'https://1.1.1.1/dns-query'
     try:
         boot_dns,node_dns,_=bootstrap.resolve(main)
     except ValueError as exc:raise ConfigError(str(exc)) from None
@@ -101,6 +119,7 @@ def build(main, pools, secret):
     dns_servers=[dns_url]
     if backup and backup!=dns_url:dns_servers.append(url(backup,True))
     if main.get('test_fallback'):url(main['test_fallback'])
+    if str(main.get('test_fallback_auto','1')) not in ('0','1'):raise ConfigError('自动备用检测开关无效')
     host=main.get('dns_test_host') or 'example.org'
     if not isinstance(host,str) or not domains(host) or '.' not in host or host.strip('.')!=host or host.replace('.','').isdigit():
         raise ConfigError('DNS 探测域名必须是完整域名')

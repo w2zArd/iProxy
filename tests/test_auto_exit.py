@@ -9,6 +9,7 @@ class AutoExit(unittest.TestCase):
     def setUp(self):
         with patch.object(service,'main_config',return_value={}),patch.object(service.firewall,'active',return_value=False):
             self.s=service.Supervisor()
+        self.s.exit_detector=None
         self.s.state.update(running=True,healthy=True,diagnostic_run='first',groups=[{'name':'MAIN','now':'m'},{'name':'POST','now':'p'}])
         self.s.job=Mock()
         self.reply={'ok':True,'geo':{'ip':'203.0.113.8'},'stamp':123}

@@ -41,7 +41,7 @@ def parse(packet):
 
 def display_info(data,observation):
     """Present only metadata from this IP, without promoting it to evidence."""
-    if data.get('ok'):return dict(data,source='IPinfo.io')
+    if data.get('ok'):return dict(data,source=data.get('source') or 'IPinfo.io')
     geo=observation.get('geo') or {}
     ip=public_ip(geo.get('ip'))
     if not ip or not observation.get('ok'):return data
@@ -73,7 +73,11 @@ def ipinfo(address):
     if not expected:return dict(ok=False,message='等待有效公网地址')
     try:
         code,_,packet=monitor.request_via(17532,'https://ipinfo.io/'+expected+'/json','GET',timeout=4)
-        if code==429:return dict(ok=False,limited=True,message='IPinfo 查询已限流，稍后自动重试')
+        if code==429:
+            import exit_race
+            try:_,retry=exit_race.response(packet,429)
+            except Exception:retry=None
+            return dict(ok=False,limited=True,retry_after=retry or 3600,message='IPinfo 查询已限流，稍后自动重试')
         if code!=200:return dict(ok=False,message='IPinfo 返回 HTTP %d'%code)
         data=read_json(packet)
         if public_ip(data.get('ip'))!=expected:
@@ -93,3 +97,21 @@ def ipinfo(address):
         return dict(ok=False,message='IPinfo 响应无效')
     except Exception as exc:
         return dict(ok=False,message='IPinfo 查询'+monitor.detail(exc)+'，未回退直连')
+
+
+def geo_fallback(address, reason):
+    """Independent metadata only; never accept a different observed IP."""
+    expected=public_ip(address)
+    if not expected:return dict(ok=False,message='等待有效公网地址')
+    try:
+        code,_,packet=monitor.request_via(17532,'https://'+HOST+'/geoip','GET',timeout=4)
+        if code==429:
+            import exit_race
+            try:_,retry=exit_race.response(packet,429)
+            except Exception:retry=None
+            return dict(ok=False,limited=True,retry_after=retry or 3600,message='IP.SB 归属地限流')
+        if code!=200:return dict(ok=False,message='IP.SB HTTP %d'%code)
+        geo=parse(packet)
+        if public_ip(geo.get('ip'))!=expected:return dict(ok=False,message='IP.SB 返回地址不匹配')
+        return display_info(dict(ok=False,message=reason),dict(ok=True,geo=geo,stamp=int(time.time())))
+    except Exception:return dict(ok=False,message='IP.SB 归属地查询失败')

@@ -11,10 +11,11 @@ from urllib.parse import urlsplit
 
 import monitor
 import switching
+import exit_race
 
 ROLES = switching.ROLES
 CHECK_FIELDS = {'ipinfo_enabled', 'strict_interval', 'confirm_retry', 'auto_exitip',
-                'exit_retry', 'exit_retry_seconds'}
+                'exit_retry', 'exit_retry_seconds'} | exit_race.FIELDS
 FIELDS = CHECK_FIELDS | {'pre', 'post', 'post_match'} | {
     role.lower() + '_' + field for role in ROLES for field in (
         'mode', 'id', 'switch_policy', 'switch_timed', 'switch_latency',

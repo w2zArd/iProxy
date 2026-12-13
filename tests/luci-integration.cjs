@@ -73,7 +73,7 @@ function dnsDemo(main,samples){
   const diffs=samples.slice(1).flatMap((v,i)=>v.ok&&samples[i].ok?[Math.abs(v.ms-samples[i].ms)]:[]);
   const round=x=>Math.round(x*10)/10;
   const mode=main.dns_quality_mode||'balanced',optimize=main.dns_optimize!=='0',consistency=main.dns_consistency!=='0';
-  return {mode,optimize,consistency,algorithm:optimize&&mode==='speed'?'arc':'lru',cache_size:optimize&&mode!=='balanced'?8192:4096,
+  return {mode,optimize,consistency,algorithm:optimize&&mode==='speed'?'arc':'lru',cache_size:main.dns_cache_size&&main.dns_cache_size!=='auto'?Number(main.dns_cache_size):optimize&&mode!=='balanced'?8192:4096,
     binding:{ok:consistency?true:null,group:main.post==='1'?'POST':'MAIN',message:consistency?'普通 DNS 配置绑定最终代理组；策略 DNS 仍遵循现有规则':'一致性诊断已关闭'},
     domain:main.dns_test_host||'example.org',count,success:n,failed:count-n,limit:40,
     mean_ms:n?round(vals.reduce((a,b)=>a+b,0)/n):null,p50_ms:n?round((vals[Math.floor((n-1)/2)]+vals[Math.floor(n/2)])/2):null,p95_ms:n?vals[Math.ceil(n*.95)-1]:null,
@@ -212,6 +212,19 @@ function reply(req) {
     else if (method==='selfreport') result={ok:true,ip:geo.ip,vpn:false,proxy:false,tor:false,hosting:false,zone:'America/New_York',stamp:now,run:st.diagnostic_run};
     else if (method==='stack') result={ok:true,ip:geo.ip,os:'Linux',mss:1300,stamp:now,run:st.diagnostic_run};
     else if (method==='timing') result={ok:true,ip:geo.ip,tcp:15,tls:221,suspected:true,mss:1300,stamp:now,run:st.diagnostic_run};
+    else if(method==='connections') {
+      const sample=Date.now()/1000,base={scope:'core',source:'192.168.0.100',source_port:50100,target:'203.0.113.80',target_port:443,network:'tcp',inbound:'gateway',configured_dialer:[],start:'2026-12-12T10:00:00Z'};
+      const all=[{...base,id:'00000000-0000-0000-0000-000000000001',kind:'direct',host:'live.douyin.example',rule:'RuleSet',payload:'region-site',route:[],up:Math.floor(sample*120),down:Math.floor(sample*320000)},
+        {...base,id:'00000000-0000-0000-0000-000000000002',kind:'proxy',host:'cdn.example.test',rule:'Match',payload:'',route:['MAIN','POST'],up:Math.floor(sample*200),down:Math.floor(sample*60000)},
+        {...base,id:'',kind:'direct',scope:'bypass',host:'',target:'198.51.100.23',rule:'',payload:'',route:[],up:null,down:null,start:''}];
+      const q=String(args.query||'').toLowerCase(),rows=all.filter(r=>(!args.path||args.path==='all'||args.path===r.kind)&&(!q||[r.host,r.target,r.source,r.rule,r.payload].join(' ').toLowerCase().includes(q)));
+      result=st.running?{ok:true,rows,counts:{direct:1,proxy:1,other:0},matching:rows.length,shown:rows.length,truncated:false,bypass_count:1,bypass_status:args.path==='proxy'||args.path==='other'?'not_requested':'observed',stamp:sample,sample,run:st.diagnostic_run}:{ok:false,message:'模拟核心未运行'};
+    }
+    else if(method==='dnsclear') {
+      const results={};if(['core','all'].includes(args.scope))results.core={ok:st.running,message:st.running?'模拟核心已接受 DNS 清理请求':'模拟核心未运行'};
+      if(['router','all'].includes(args.scope))results.router={ok:true,message:'模拟 dnsmasq 已提交 SIGHUP'};
+      result={ok:Object.keys(results).length>0&&Object.values(results).every(x=>x.ok),results,message:Object.values(results).map(x=>x.message).join('；')||'无效范围'};
+    }
     else if (method==='dnscheck') result={ok:st.healthy,message:st.healthy?'DNS 返回有效 A 记录':'DNS 检测失败',ms:68,stamp:now,domain:'example.org',answers:st.healthy?['203.0.113.80']:[],upstreams:['https://1.1.1.1/dns-query#POST'],resolver:st.healthy?{ok:true,answers:['198.51.100.40'],source:'Akamai'}:{ok:false,message:'未检测'}};
     else if (method==='sync') {
       st.sync={busy:false,stamp:Math.max(now,st.sync.stamp+1),message:'已同步 2/2 个订阅'};

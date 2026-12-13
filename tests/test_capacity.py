@@ -69,6 +69,23 @@ class TestCapacity(unittest.TestCase):
         self.assertFalse(self.status['quiet'])
         self.assertFalse(self.manager.routes)
 
+    def test_direct_traffic_never_consumes_node_slots(self):
+        self.make(rule('a',sessions=100),rule('f',sessions=100),rule('e',sessions=100))
+        direct=[conn('direct'+str(i),'DIRECT',down=1000000) for i in range(200)]
+        clients=[conn('proxy'+str(i),down=1000) for i in range(30)]
+        # Direct kernel-forwarded flows are not part of the core snapshot.
+        self.sample(0,*direct,*clients)
+        result=self.sample(2,*[dict(c,download=2000000) for c in direct],
+                           *[dict(c,download=3000) for c in clients])
+        for name in ('a','out','entry'):
+            self.assertEqual(result[name]['active'],30)
+            self.assertEqual(result[name]['down'],30000)
+            self.assertFalse(result[name]['busy'])
+        self.choices.assert_not_called()
+        self.assertFalse(self.status['quiet'])
+        result=self.sample(4,*direct)
+        self.assertTrue(all(r['active']==0 and r['down']==0 for r in result.values()))
+
     def test_shared_pool_uses_min_nonzero_and_does_not_switch_within(self):
         self.make(rule('a',pool='A',down_mbps='10',sessions='9'),
                   rule('b',pool='A',down_mbps='5.1',up_mbps='1.250',sessions='3'))

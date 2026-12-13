@@ -84,7 +84,9 @@ def _plan(main, mode):
     live = mode == "live"
     intercepted = transparent and live
     locked = guard and not live
-    fast = intercepted and regional.fastpath(main)
+    # In selective lock only the already-authorized kernel fast path survives.
+    # Never infer a direct route from a connection list or open a core listener.
+    fast = (intercepted or (locked and main.get('kill_mode')=='selective')) and regional.fastpath(main)
     src = 'iifname "' + lan + '"'
     default, devices = _devices(main) if transparent else ("global", [])
     actions = {default} | {action for _, action in devices}

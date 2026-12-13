@@ -9,8 +9,8 @@
 
 /* iProxy. Independent monitors use the ordinary authenticated LuCI view and RPC session. */
 var api={};
-['status','interfaces','sync','refresh','install','probe','reload','restart','stop','exitip','exitconfirm','selfreport','stack','timing','dnscheck','catalog','logs','standalone_probe'].forEach(function(k){
-    api[k]=rpc.declare({object:'iproxy',method:k,params:k==='catalog'?['offset','limit']:k==='exitconfirm'?['challenge']:[],reject:true});
+['status','interfaces','sync','refresh','install','probe','reload','restart','stop','exitip','exitconfirm','selfreport','stack','timing','dnscheck','dnsclear','catalog','logs','standalone_probe','connections'].forEach(function(k){
+    api[k]=rpc.declare({object:'iproxy',method:k,params:k==='catalog'?['offset','limit']:k==='exitconfirm'?['challenge']:k==='connections'?['path','query']:k==='dnsclear'?['scope']:[],reject:true});
 });
 var roles={pre:'前置',main:'主线路',post:'后置落地'};
 var paths={
@@ -273,7 +273,7 @@ function startSamples(app){
     var external=externalWindows(app),owner=external.find(visibleMonitor)||external[0];
     var seconds=app.watchTask?Math.min(2,app.interval):app.interval;
     app.sampleFn=function(){
-        if(!app.root.isConnected){if(app.attached){clearDetails(app);stopSamples(app);disposeMinis(app);app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}return;}
+        if(!app.root.isConnected){if(app.attached){app.connectionDialog?.d.close();app.dnsCacheDialog?.d.close();clearDetails(app);stopSamples(app);disposeMinis(app);app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}return;}
         app.attached=true;
         sweepPopups(app);
         var closed=Object.values(app.minis||{}).filter(function(m){return m.external?.closed;});
@@ -636,6 +636,70 @@ function monitorSample(st){
     return {time:Date.now(),proxyDown:p.down,proxyUp:p.up,directDown:f.available?(c.direct?sum(d.down,f.down):f.down):d.down,directUp:f.available?(c.direct?sum(d.up,f.up):f.up):d.up,
         proxyConnections:p.connections,directConnections:d.connections,forwardFlows:f.flows};
 }
+// Connection metadata is fetched only while this admin dialog is open. Rates
+// are two-snapshot deltas, not guesses from cumulative transfer or recent flows.
+function showConnections(app){
+    if(app.readonly)return;
+    if(app.connectionDialog?.d.open)return;
+    var m=modal('实时连接明细','chain','ip-connections-dialog');
+    var filter=el('select','ip-entry'),search=el('input','ip-entry'),summary=box('ip-muted ip-conn-summary'),content=box('ip-conn-scroll');
+    filter.setAttribute('aria-label','连接路径筛选');
+    [['all','全部连接'],['proxy','中转'],['direct','直连'],['other','未分类']].forEach(function(x){filter.append(new Option(x[1],x[0]));});
+    search.type='search';search.placeholder='域名、IP、设备、规则…';search.maxLength=128;search.setAttribute('aria-label','搜索连接');search.autocomplete='off';
+    var previous=null,loading=false,wanted=false,last=-Infinity,version=0,closed=false;
+    var roles={PRE:'前置',MAIN:'中转',POST:'落地',MEDIA:'流媒体'};
+    var labels={direct:'直连',proxy:'中转',other:'未分类'};
+    var formatRate=function(v){return amount(v,true).join(' ').trim();};
+    function endpoint(ip,port){return (ip?(ip.includes(':')?'['+ip+']':ip):'—')+(port?':'+port:'');}
+    function invalidate(){version++;previous=null;set(content,box('ip-muted ip-conn-empty','等待新采样…'));textValue(summary,'等待采集');}
+    function draw(data){
+        var history=previous&&previous.run===data.run&&data.sample>previous.sample&&data.sample-previous.sample<=15?previous:null;
+        var old=history?history.rows:new Map(),dt=history?data.sample-history.sample:0,next=new Map();
+        var rows=data.rows.map(function(r){
+            var u=null,d=null;
+            if(r.scope==='core'&&r.id&&Number.isFinite(r.up)&&Number.isFinite(r.down)){
+                var prior=old.get(r.id);next.set(r.id,r);
+                if(prior&&prior.kind===r.kind&&prior.start===r.start&&r.up>=prior.up&&r.down>=prior.down&&dt>0){u=(r.up-prior.up)/dt;d=(r.down-prior.down)/dt;}
+            }
+            return {r:r,u:u,d:d};
+        });
+        previous={run:data.run,sample:data.sample,rows:next};
+        rows.sort(function(a,b){return ((b.u||0)+(b.d||0))-((a.u||0)+(a.d||0))||((b.r.up||0)+(b.r.down||0))-((a.r.up||0)+(a.r.down||0));});
+        var t=el('table','ip-conn-table'),head=el('thead','',el('tr','',['目标 / 来源','协议 / 规则','路径','下载 / 上传','累计下载 / 上传'].map(function(x){return el('th','',x);}))),body=el('tbody','');
+        rows.forEach(function(row){
+            var r=row.r,bypass=r.scope==='bypass',route=(r.route||[]).map(function(v){return roles[v]||'';}).filter(Boolean).join(' / '),dialer=(r.configured_dialer||[]).map(function(v){return roles[v]||'';}).filter(Boolean).join(' / ');
+            body.append(el('tr','',el('td','',box('ip-conn-target',r.host||endpoint(r.target,r.target_port)),r.host?box('ip-muted',endpoint(r.target,r.target_port)):null,box('ip-muted','来源 '+endpoint(r.source,r.source_port))),
+                el('td','',span('ip-pill',(r.network||'—').toUpperCase()),box('ip-conn-wrap',bypass?'旁路观测':r.rule||'未返回规则'),r.payload?box('ip-muted ip-conn-wrap',r.payload):null),
+                el('td','',span('ip-pill '+(r.kind==='direct'?'ip-green':r.kind==='proxy'?'ip-blue':'ip-warn'),labels[r.kind]||'未分类'),box('ip-muted',bypass?'系统旁路（近期）':'核心连接'),route?box('ip-conn-wrap',route):null,dialer?box('ip-muted ip-conn-wrap','配置拨号：'+dialer):null),
+                el('td','ip-conn-numeric',box('ip-green',formatRate(row.d)),box('ip-blue',formatRate(row.u))),el('td','ip-conn-numeric',box('',bytes(r.down)),box('ip-muted',bytes(r.up)))));
+        });
+        t.append(head,body);patchDisplay(content,rows.length?t:box('ip-muted ip-conn-empty','当前筛选没有可显示的连接。'));
+        var counts=data.counts||{},f=data.bypass_status==='not_requested'?'未采集（当前筛选）':data.bypass_status==='observed'?number(data.bypass_count)+' 条近期流':data.bypass_status==='partial'?'部分可见':'不可用';
+        textValue(summary,'核心：中转 '+number(counts.proxy)+' / 直连 '+number(counts.direct)+' / 未分类 '+number(counts.other)+' · 旁路 '+f+' · 匹配 '+data.matching+' / 显示 '+data.shown+(data.truncated?'（限量展示，请缩小筛选范围）':'')+' · '+dateTime(data.stamp,true));
+    }
+    function tick(force){
+        if(closed||!m.d.open||!app.root.isConnected||document.hidden)return;
+        if(loading){if(force)wanted=true;return;}
+        if(!force&&Date.now()-last<3000)return;
+        if(app.statusUnknown||!app.st.running){previous=null;set(content,box('ip-muted ip-conn-empty','核心未运行或状态未知。'));textValue(summary,'暂无实时数据');return;}
+        var request=version,run=app.st.diagnostic_run,timer;last=Date.now();loading=true;wanted=false;
+        Promise.race([Promise.resolve().then(function(){return api.connections(filter.value,search.value.trim());}),new Promise(function(_,reject){timer=window.setTimeout(function(){reject(new Error('deadline'));},8000);})]).then(function(data){
+            if(closed||!m.d.open||request!==version||run!==app.st.diagnostic_run)return;
+            if(!data?.ok||!Array.isArray(data.rows)||data.run!==run||!Number.isFinite(data.sample)){
+                previous=null;set(content,box('ip-muted ip-conn-empty',data?.message||'采样已过期，请重试。'));textValue(summary,'暂无有效样本');return;
+            }
+            draw(data);
+        }).catch(function(){if(!closed&&request===version){previous=null;set(content,box('ip-muted ip-conn-empty','连接明细读取失败，请重试。'));textValue(summary,'暂无有效样本');}}).finally(function(){window.clearTimeout(timer);loading=false;if(wanted&&!closed)tick(true);});
+    }
+    var debounce;
+    function changed(){invalidate();window.clearTimeout(debounce);debounce=window.setTimeout(function(){tick(true);},250);}
+    filter.addEventListener('change',changed);search.addEventListener('input',changed);
+    set(m.body,box('ip-row ip-filters',box('ip-tools',filter,search,button('刷新','refresh',function(){tick(true);}))),summary,content);
+    set(m.foot,box('ip-muted','仅在窗口打开时采样，最快每 3 秒一次。核心明细按连接累计流量限量返回，速率需两次有效采样。旁路是近 60 秒内观察到的流，不代表活跃连接；无可靠域名或独立字节数。'),button('完成',null,function(){m.d.close();},'ip-plain'));
+    m.d.onclose=function(){closed=true;version++;previous=null;window.clearTimeout(debounce);if(app.connectionDialog?.d===m.d)app.connectionDialog=null;m.d.remove();};
+    app.connectionDialog={d:m.d,tick:tick,invalidate:invalidate};tick(true);
+}
+
 function paintTraffic(app,record){
     var t=app.st.traffic||{},now=Date.now(),cats=t.categories||{},p=cats.proxy||{},d=cats.direct||{},f=t.forward||{};
     var sum=function(a,b){return Number.isFinite(a)&&Number.isFinite(b)?a+b:null;};
@@ -666,7 +730,7 @@ function paintTraffic(app,record){
         set(app.traffic,box('ip-blocktitle',title('pulse','实时流量'),box('ip-tools',span('ip-muted','最近 2 分钟'),sampleChoice(app),miniLaunch(app,'flow'))),
             box('ip-chart',box('ip-rates ip-split-rates',metric('总下载（已采集）','ip-green','td','rates'),metric('总上传（已采集）','ip-blue','tu','rates'),metric('中转下载','ip-green','pd','rates'),metric('中转上传','ip-blue','pu','rates'),metric('直连下载','ip-warn','dd','rates'),metric('直连上传','ip-purple','du','rates')),
                 box('ip-chart-body',legend(trafficSeries,'flow'),refs.plots.flow.root)),refs.note,
-            box('ip-connection-head',title('chain','实时连接'),box('ip-tools',span('ip-muted','当前值 / 近两分钟峰值'),miniLaunch(app,'conn'))),
+            box('ip-connection-head',title('chain','实时连接'),box('ip-tools',span('ip-muted','当前值 / 近两分钟峰值'),app.readonly?null:button('连接明细','chain',function(){showConnections(app);}),miniLaunch(app,'conn'))),
             box('ip-chart',box('ip-rates ip-split-rates',metric('总连接（估算）','','total','counts','chain'),metric('核心总线程','','threads','counts','cpu'),metric('中转连接','','p','counts','node'),metric('核心直连','','d','counts','pulse'),metric('旁路近期流','','f','counts','route')),
                 box('ip-chart-body',legend(connectionSeries,'conn'),refs.plots.conn.root)),
             box('ip-muted ip-sample-note','总连接含最近 60 秒旁路流估算；核心线程是系统线程，不等于连接。缺少任一采集项时总值显示 —。'),
@@ -874,11 +938,31 @@ function dnsTrend(samples,previous,compact){
     if(points.length>1&&right-left>=125)chart.append(svg('text',{x:right,y:h-5,fill:'var(--muted)','font-size':11,'text-anchor':'end'},dateTime(end,true)));
     return chart;
 }
+function showDnsCache(app){
+    if(app.readonly||app.dnsCacheDialog?.d.open)return;
+    var m=modal('DNS 缓存维护','dns');app.dnsCacheDialog=m;
+    var items=[['core','清理核心 DNS 缓存','Mihomo 原生接口，不重启核心、不关闭现有连接。'],['router','清理路由器 DNS 缓存','仅本机 dnsmasq，发送 SIGHUP；同时会重新读取 hosts 等文件及触发 DHCP 租约通知。'],['all','清理全部本机 DNS 缓存','依次提交核心与本机 dnsmasq，两项结果分别返回。']];
+    async function clean(scope,label){
+        if(m.d.busy||app.readonly)return;
+        if(!window.confirm(label+'？清理后下一次解析可能变慢；不清理上级路由或客户端缓存。'))return;
+        m.busy(true);say(m.msg,'正在提交清理请求…');
+        try{
+            var result=await api.dnsclear(scope);
+            if(m.d.open)say(m.msg,result?.message||'未取得清理结果',result?.ok?'ip-green':'ip-warn');
+            if(result?.results?.core?.ok){app.dnsResult=null;app.dnsResolverNote='';if(app.root.isConnected)paintIPs(app);}
+        }catch(e){if(m.d.open)say(m.msg,'清理请求未获确认，请检查状态后重试。','ip-warn');}
+        finally{m.busy(false);}
+    }
+    set(m.body,box('ip-muted','保留现有连接、区域规则文件、订阅及出口确认；不改变 DNS 上游或断网保护。原生接口异步清理，可能马上因新查询填充缓存。'),items.map(function(x){return box('ip-address',box('ip-row',box('ip-key',x[1]),button(x[1],'refresh',function(){clean(x[0],x[1]);})),box('ip-muted',x[2]));}),box('ip-muted','Windows 客户端缓存请在本机执行 ipconfig /flushdns；浏览器及应用自带缓存需在对应设备处理。本面板无法清理主路由或远程 DNS。'));
+    set(m.foot,button('完成',null,function(){m.d.close();},'ip-plain'));
+    m.d.onclose=function(){app.dnsCacheDialog=null;m.d.remove();};
+}
+
 function dnsQualityCard(app){
     var q=app.statusUnknown||!app.st.running?{}:app.st.dns_quality||{},b=q.binding||{},repeat=app.dnsResult?.repeat;
     var mode={balanced:'综合平衡',speed:'解析速度优先',stable:'解析稳定性优先'}[q.mode]||'等待运行配置';
     function item(label,v,tip){var n=box('ip-dns-metric',span('ip-muted',label),el('strong','',v));n.title=tip;n.setAttribute('tabindex','0');n.setAttribute('aria-label',label+' '+v+'。'+tip);return n;}
-    var summary=box('ip-row',box('ip-key',icon('dns'),'DNS 质量'),box('ip-tools',span('ip-muted',q.count?q.count+' / '+q.limit+' 次 · '+dateTime(q.stamp,true):'等待健康探测样本'),miniLaunch(app,'dns')));
+    var summary=box('ip-row',box('ip-key',icon('dns'),'DNS 质量'),box('ip-tools',span('ip-muted',q.count?q.count+' / '+q.limit+' 次 · '+dateTime(q.stamp,true):'等待健康探测样本'),miniLaunch(app,'dns'),app.readonly?null:button('清理 DNS 缓存','refresh',function(){showDnsCache(app);})));
     var metrics=box('ip-dns-metrics',
         item('平均解析',dnsMs(q.mean_ms),'成功的本机健康探测平均耗时，可能命中缓存。'),
         item('P50',dnsMs(q.p50_ms),'成功样本中位数。'),
@@ -1066,6 +1150,8 @@ function paintIPs(app,deferMinis){
             g&&app.hidden?box('ip-muted','位置与运营商已隐藏'):g?box('ip-muted',g.asn?'AS'+String(g.asn).replace(/^AS/i,'')+' · ':'',provider):
                 box('ip-muted',i?'经当前主线路和已启用的落地出口':'遵循本设备实际分流，可能经过代理'),
             i&&!g&&p.retry_at?box('ip-exit-retry ip-warn',clockNode(app,'retry')):null,
+            i&&p.source?box('ip-muted','检测来源：'+p.source):null,
+            i&&!g&&p.last_observation?.geo?.ip?box('ip-muted','上次观测（已过期）：'+(app.hidden?'已隐藏':p.last_observation.geo.ip)):null,
             i&&!app.statusUnknown&&app.st.last_check_retry?box('ip-muted ip-retry-note',app.st.last_check_retry):null,
             i&&!app.statusUnknown&&app.st.last_interruption?box('ip-muted ip-interruption','上次中断 · '+app.st.last_interruption):null);
         return v;
@@ -1312,7 +1398,7 @@ function paint(app,st,record){
     var autoChanged=applyAutoExit(app,st);
     if(ready)checkDetails(app);
     else if(st.strict_exit?.blocked)app.ips[0]={message:'严格出口锁定，放行后可检测浏览器 IP'};
-    var bootKey=JSON.stringify([st.bootstrap,st.ipinfo,st.last_check_retry,st.last_interruption]),expired=app.report&&Math.abs(Date.now()/1000-app.report.stamp)>300;
+    var bootKey=JSON.stringify([st.bootstrap,st.ipinfo,st.last_check_retry,st.last_interruption,st.exit_detection]),expired=app.report&&Math.abs(Date.now()/1000-app.report.stamp)>300;
     var bootChanged=bootKey!==app.bootKey;app.bootKey=bootKey;
     var qualityKey=JSON.stringify([st.dns_quality,st.checks?.dns,st.checks?.stamp,st.dns_transport_note]),qualityChanged=qualityKey!==app.qualityKey;app.qualityKey=qualityKey;
     if((changed||expired||!ready)&&(app.report||app.privacyTask))discardReview(app,expired?'结果已超过 5 分钟，请重测':'线路已变化，已清除旧评分。需要时可重新检测。',true);
@@ -1328,9 +1414,10 @@ function paint(app,st,record){
         app.versionLabel=span('ip-muted');app.sampleLabel=span('');
         set(app.end,app.versionLabel,span('ip-muted','已连接 ',clockNode(app,'connected'),' · 核心运行 ',clockNode(app,'core')),span('ip-muted',icon('pulse'),app.sampleLabel));
     }
-    textValue(app.versionLabel,'iProxy 2.2.7-r1  ·  Mihomo '+(st.core||'未安装')+(applied?' · 上次应用方式为'+applied:''));
+    textValue(app.versionLabel,'iProxy 2.2.9-r1  ·  Mihomo '+(st.core||'未安装')+(applied?' · 上次应用方式为'+applied:''));
     textValue(app.sampleLabel,' '+(app.watchTask?Math.min(2,app.interval):app.interval)+' 秒采样  ·  '+dateTime(Date.now()/1000,true));updateClocks(app);
     if(app.topology?.d.open)drawTopology(app,app.topology);
+    if(app.connectionDialog?.d.open){if(changed||restored)app.connectionDialog.invalidate();app.connectionDialog.tick(changed||restored);}
 }
 async function refresh(app,record){
     if(app.polling)return app.polling;
@@ -1339,7 +1426,7 @@ async function refresh(app,record){
         paint(app,s,record);app.lastStatusMs=monotonicMs();
     }).catch(function(){
         if(app.statusUnknown)return;
-        app.statusUnknown=true;app.exitWait=null;app.confirming=null;clearDetails(app);app.ips[1]={message:'状态读取失败，出口信息已失效'};app.autoExitKey=null;discardReview(app,'请重新检测');
+        app.statusUnknown=true;app.connectionDialog?.invalidate();app.exitWait=null;app.confirming=null;clearDetails(app);app.ips[1]={message:'状态读取失败，出口信息已失效'};app.autoExitKey=null;discardReview(app,'请重新检测');
         paintState(app,app.st);app.badgeKey=null;
         set(app.guard,span('ip-chip ip-bad','保护未确认'));
         app.alertKey=null;updateClocks(app);
@@ -1698,6 +1785,7 @@ function checkPanel(st){
         var tone=!done?'':status.ok?'ip-green':'ip-bad';
         var result=done?(status.ok?'通过':'失败'):'未检测';
         var description=st.running?status?.message||'等待检测结果':'核心已停止';
+        if(key==='https'&&done&&status.ok&&status.fallback)result='备用站通过';
         if(done&&Number.isFinite(status.ms))result+=' · '+status.ms+' ms';
         return box('ip-address ip-check-'+key,box('ip-row',box('ip-key',icon(symbol),label),span('ip-pill '+tone,result)),box('ip-label',description));
     }
@@ -1779,7 +1867,7 @@ function topology(app){
 }
 function drawTopology(app,m){
     var st=app.st,c=app.cfg.main,metrics=st.metrics||{},last=flag(c,'post')?'post':'main';
-    var visible=JSON.stringify([st.strict_exit,st.request_latency,st.healthy,st.running,st.groups,st.checks,st.capacity,st.message,metrics,st.guard_bound,st.traffic?.connections,app.ips[1]?.geo?.ip,app.hidden,st.bootstrap,st.switching,st.regional,st.switch_error,st.last_interruption,st.last_check_retry,c]);
+    var visible=JSON.stringify([st.strict_exit,st.request_latency,st.healthy,st.running,st.groups,st.checks,st.capacity,st.message,metrics,st.guard_bound,st.traffic?.connections,app.ips[1]?.geo?.ip,app.hidden,st.bootstrap,st.switching,st.regional,st.switch_error,st.last_interruption,st.last_check_retry,st.interruptions,st.exit_detection,c]);
     if(m.stamp===visible)return;m.stamp=visible;
     var graph=box('ip-graph'+(st.healthy&&!st.strict_exit?.blocked?' ip-connected':''));
     function step(label,sym,name,tag,role){
@@ -1819,7 +1907,9 @@ function drawTopology(app,m){
         graph,checkPanel(st),box('ip-routeinfo',branch('clock','线路总延迟（HTTPS 首字节）',dnsMs(lat.ttfb_ms)),branch('pulse','最近实际探测',lat.stamp?dateTime(lat.stamp)+' · HTTPS '+dnsMs(lat.https_ms)+' · DNS '+dnsMs(lat.dns_ms):'等待成功探测')),st.running&&st.checks?.stamp?box('ip-muted ip-lastcheck','上次检测 '+dateTime(st.checks.stamp)):null,
         st.running&&!st.healthy&&st.message?box('ip-alert ip-warn',st.message):null,
         st.last_interruption?box('ip-muted','上次中断 · '+st.last_interruption):null,
-        st.last_check_retry?box('ip-muted',st.last_check_retry):null,loadPanel(app),switchingInfo,rulesInfo,info,stats,timingPanel(st),
+        st.last_check_retry?box('ip-muted',st.last_check_retry):null,
+        st.exit_detection?box('ip-routeinfo',branch('pulse','出口检测服务统计','本进程累计 / 最近一小时请求数'),Object.entries(st.exit_detection).map(function(pair){var d=pair[1];return branch('clock',pair[0],d.requests+' 次 / '+d.hourly+' 次 · 成功 '+d.successes+' · 失败 '+d.failures+' · 取消 '+d.canceled+(d.ms==null?'':' · '+d.ms+' ms')+(d.cooldown?' · 冷却 '+d.cooldown+' 秒':'')+(d.last?' · '+d.last:''));})):null,
+        st.interruptions?.length?box('ip-routeinfo',branch('clock','断网事件记录','本进程最近 50 条'),st.interruptions.slice().reverse().map(function(e){return branch('pulse',dateTime(e.stamp),e.reason+' · '+e.mode+' · '+(e.recovered_at?'恢复 '+Math.max(0,e.recovered_at-e.stamp)+' 秒':'未记录恢复'));})):null,loadPanel(app),switchingInfo,rulesInfo,info,stats,timingPanel(st),
         flag(c,'stream_check')&&st.healthy&&st.message?.includes('Netflix')?box('ip-muted',st.message):null,box('ip-muted','点击代理节点可更换线路。拓扑展示已配置角色和核心当前选路。延迟为各组到测试目标的耗时，不能逐段相加。'),
         box('ip-muted','直连设备和域名例外可走其他路径。DNS 路径表示普通查询策略，实际解析器出口需单独验证。'));
 }
@@ -1916,7 +2006,7 @@ return view.extend({
             delete app.popups[k];if(!app.minis?.[k])openMini(app,k);
             try{e.source.postMessage({type:'iproxy-return-ack',kind:k},e.origin);}catch(_){}
         });
-        window.addEventListener?.('pagehide',function(e){if(app.mapConsent){app.mapConsent=null;paintIPs(app);}clearDetails(app);app.exitWait=null;app.confirming=null;app.autoExitKey=null;stopSamples(app);stopClock(app);disposeMinis(app);if(!e.persisted){app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}});
+        window.addEventListener?.('pagehide',function(e){app.connectionDialog?.d.close();app.dnsCacheDialog?.d.close();if(app.mapConsent){app.mapConsent=null;paintIPs(app);}clearDetails(app);app.exitWait=null;app.confirming=null;app.autoExitKey=null;stopSamples(app);stopClock(app);disposeMinis(app);if(!e.persisted){app.dnsResize?.disconnect();Object.values(app.live?.plots||{}).forEach(function(p){p.destroy();});}});
         window.addEventListener?.('pageshow',function(e){if(e.persisted&&app.root.isConnected){startSamples(app);startClock(app);refresh(app);}});
         document.addEventListener?.('visibilitychange',function(){if(app.root.isConnected&&!document.hidden){startSamples(app);refresh(app);}else if(app.root.isConnected&&externalWindows(app).length)startSamples(app);});
         var requested=monitorParam('iproxy-inline'),showSettings=monitorParam('iproxy-settings')==='basic';

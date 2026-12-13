@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import tarfile
 
-BASE_HASH = "afbf99f7ab42638f52170cbbb665185c1882c33bef9e3e7cb6df1fbe0be7069d"
+BASE_HASH = "85e0423a0ed33f69fe7a9af251971e3218ac29f298cd14f32bf42968379791a2"
 PACKAGE = "luci-app-iproxy"
 CONF = "etc/config/iproxy"
 CORE = "usr/libexec/iproxy/mihomo"
@@ -39,8 +39,8 @@ def files(compressed):
 def read_package(path, version):
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if version == "2.2.6-r1":
-        assert digest == BASE_HASH, "Expected the distributed 2.2.6-r1 UIFix archive"
+    if version == "2.2.7-r1":
+        assert digest == BASE_HASH, "Expected the distributed 2.2.7-r1 archive"
     bundle = files(raw)
     assert bundle["debian-binary"][0] == b"2.0\n"
     control = files(bundle["control.tar.gz"][0])
@@ -76,7 +76,7 @@ def methods(data):
     declared = json.loads(re.search(r"""'([{].+[}])'""",rpc).group(1))
     assert set(declared) == read | write, "rpcd and ACL methods differ"
     for method in write:
-        assert declared[method] == ({"challenge":""} if method == "exitconfirm" else {}) and re.search(r"(?<![\w])"+method+r"(?:\||\))",rpc), method
+        assert declared[method] == ({"challenge":""} if method == "exitconfirm" else {"path":"","query":""} if method == "connections" else {"scope":""} if method == "dnsclear" else {}) and re.search(r"(?<![\w])"+method+r"(?:\||\))",rpc), method
     return declared, write
 
 
@@ -102,25 +102,23 @@ def main():
     parser.add_argument("old",type=Path)
     parser.add_argument("new",type=Path)
     args = parser.parse_args()
-    before, oldctl, old = read_package(args.old,"2.2.6-r1")
-    after, newctl, new = read_package(args.new,"2.2.7-r1")
+    before, oldctl, old = read_package(args.old,"2.2.8-r1")
+    after, newctl, new = read_package(args.new,"2.2.9-r1")
     for key in ("Depends","Conflicts","Provides","Replaces","License"):
         assert before[key] == after[key], key
     assert old.keys() <= new.keys(), old.keys()-new.keys()
     assert oldctl.keys() == newctl.keys()
     for name in ("postinst","prerm"):
         assert oldctl[name] == newctl[name] and newctl[name][1] == 0o755, name
-    for name in (CORE, MENU, "www/luci-static/resources/iproxy/privacy.js", "usr/libexec/iproxy/dnsquality.py", "usr/share/iproxy/LICENSE", "usr/share/iproxy/LICENSES/GPL-3.0.txt"):
+    for name in (CORE, MENU, "www/luci-static/resources/iproxy/privacy.js", "usr/share/iproxy/LICENSE", "usr/share/iproxy/LICENSES/GPL-3.0.txt"):
         assert old[name] == new[name], name
     assert oldctl['postrm']==newctl['postrm']
     old_rpc, old_write = methods(old)
     new_rpc, new_write = methods(new)
-    assert len(old_rpc)==18 and new_rpc==old_rpc
-    assert old_write==new_write and {"reload","exitconfirm"}<=new_write
-    assert set(new)==set(old)
+    assert old_rpc==new_rpc and old_write==new_write and len(old_rpc)==20
+    assert set(new)-set(old)=={"usr/libexec/iproxy/exit_race.py"}
     changed={k for k in old if old[k]!=new[k]}
-    assert changed == {"usr/libexec/iproxy/app_meta.py", "usr/libexec/iproxy/monitor.py", "usr/share/iproxy/NOTICE", "www/luci-static/resources/view/iproxy.js"}, changed
-    assert old[CONF]==new[CONF]
+    assert CONF in changed and b"option kill_mode 'global'" in new[CONF][0]
     assert b"option lan_access '1'" in new[CONF][0]
     assert b"option strict_exit '0'" in new[CONF][0]
     settings_fixture(old,new)

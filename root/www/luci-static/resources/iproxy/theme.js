@@ -372,4 +372,12 @@ html.iproxy-standalone-page .ip-standalone{z-index:2147483647}
 @media(max-width:360px){.ip-mini-total-value{font-size:16px}.ip-mini-total{padding:6px}.ip-shell .ip-mini .ip-mini-detect{font-size:11px;padding:4px 7px}.ip-standalone-footer{gap:5px;padding:7px 9px}.ip-standalone-actions{gap:3px}}
 .ip-mini-all:not(.ip-folded){--mini-h:530px}
 .ip-mini-head .ip-mini-brief{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.ip-connections-dialog{width:min(1180px,95vw)!important}
+.ip-conn-scroll{overflow:auto;border:1px solid var(--line);border-radius:10px;min-height:84px;max-height:58vh;scrollbar-width:thin}
+.ip-conn-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:760px;text-align:left;font-size:12px}
+.ip-conn-table th{position:sticky;top:0;z-index:1;background:#172734;color:var(--muted);font-size:12px;font-weight:600;text-align:left;padding:10px;white-space:nowrap}
+.ip-conn-table td{padding:9px 10px;vertical-align:top;border-top:1px solid var(--line);overflow-wrap:anywhere;line-height:1.6}
+.ip-conn-table th:first-child{width:31%}.ip-conn-table th:nth-child(2){width:19%}.ip-conn-table th:nth-child(3){width:16%}.ip-conn-table th:nth-child(4){width:16%}
+.ip-conn-table tbody tr:hover{background:#ffffff08}.ip-conn-target{font-size:13px;font-weight:600;color:var(--fg)}.ip-conn-numeric{font-variant-numeric:tabular-nums}.ip-conn-summary{margin:6px 0 12px;line-height:1.7}.ip-conn-empty{padding:24px;text-align:center}.ip-connections-dialog .ip-modalfoot>.ip-muted{flex:1 1 220px}.ip-conn-wrap{overflow-wrap:anywhere}
 `});

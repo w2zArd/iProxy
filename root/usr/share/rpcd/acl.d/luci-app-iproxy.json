@@ -7,7 +7,7 @@
     },
     "write": {
       "uci": ["iproxy"],
-      "ubus": { "uci": ["commit", "revert"], "iproxy": ["exitip", "exitconfirm", "selfreport", "stack", "timing", "dnscheck", "sync", "refresh", "probe", "standalone_probe", "install", "reload", "restart", "stop"] }
+      "ubus": { "uci": ["commit", "revert"], "iproxy": ["connections", "exitip", "exitconfirm", "selfreport", "stack", "timing", "dnscheck", "dnsclear", "sync", "refresh", "probe", "standalone_probe", "install", "reload", "restart", "stop"] }
     }
   }
 }

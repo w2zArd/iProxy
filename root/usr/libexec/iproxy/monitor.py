@@ -137,9 +137,10 @@ def paths(secret,cfg,labels=None):
     return dict(nodes=nodes[:300],total_nodes=len(nodes),alive_nodes=sum(bool(n['alive']) for n in nodes),
                 groups=groups,measurements=measurements),delays
 
-def read_exact(s,size):
+def read_exact(s,size,remaining=None):
     out=b''
     while len(out)<size:
+        if remaining:s.settimeout(remaining())
         block=s.recv(size-len(out))
         if not block:raise EOFError()
         out+=block
@@ -155,7 +156,7 @@ class ProbeFailure(OSError):
         self.checks=checks
         super().__init__('；'.join(checks[k]['message'] for k in ('https','dns') if not checks[k]['ok']))
 
-def _read_get_response(tls, packet, code, remaining):
+def _read_get_response(tls, packet, code, remaining, header_only=False):
     """Keep the original wire bytes. A framed response is complete before TLS EOF."""
     data=bytearray(packet)
     limit=180000  # The media check only needs a bounded preview of large pages.
@@ -177,7 +178,7 @@ def _read_get_response(tls, packet, code, remaining):
     end=find(0,b'\r\n\r\n')
     if end<0:raise StageError('HTTPS 响应头过长')
     pos=end+4
-    if code in (204,304):return bytes(data[:pos])
+    if header_only or code in (204,304):return bytes(data[:pos])
     try:
         headers=http.client.parse_headers(io.BytesIO(data[data.index(b'\r\n')+2:pos]))
     except http.client.HTTPException:
@@ -214,7 +215,7 @@ def _read_get_response(tls, packet, code, remaining):
         if data[pos-2:pos]!=b'\r\n':raise StageError('HTTPS 响应分块不完整')
     return bytes(data)
 
-def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
+def request_via(port, address, method='HEAD', timeout=5, headers_only=False, cancel=None):
     """Verify the full SOCKS route and TLS certificate. No direct retry."""
     u=urllib.parse.urlsplit(address)
     host=u.hostname.encode('idna')
@@ -229,31 +230,36 @@ def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
     stage='本地 SOCKS 入口'
     try:
         with socket.create_connection((LO,port),remaining()) as s:
+            if cancel:cancel.track(s)
             stage='SOCKS 协商'
             s.settimeout(remaining())
             s.sendall(bytes([5,1,0]))
-            if read_exact(s,2)!=bytes([5,0]):raise StageError('本地 SOCKS 协商被拒绝')
+            if read_exact(s,2,remaining)!=bytes([5,0]):raise StageError('本地 SOCKS 协商被拒绝')
             stage='SOCKS 连接目标'
             s.sendall(bytes([5,1,0,3,len(host)])+host+struct.pack('!H',u.port or 443))
             s.settimeout(remaining())
-            reply=read_exact(s,4)
+            reply=read_exact(s,4,remaining)
             if reply[0]!=5 or reply[1]:
                 raise StageError('SOCKS 连接目标失败（响应码 %d）'%reply[1])
             n={1:4,4:16}.get(reply[3])
             if n is None:
                 if reply[3]!=3:raise StageError('SOCKS 返回的地址类型不正确')
-                n=read_exact(s,1)[0]
-            read_exact(s,n+2)
+                n=read_exact(s,1,remaining)[0]
+            read_exact(s,n+2,remaining)
             a=time.monotonic()
             stage='TLS 握手'
             s.settimeout(remaining())
-            with ctx.wrap_socket(s,server_hostname=u.hostname) as tls:
+            with (ctx.wrap_socket(s,server_hostname=u.hostname,do_handshake_on_connect=False) if cancel else ctx.wrap_socket(s,server_hostname=u.hostname)) as tls:
+                if cancel:
+                    cancel.track(tls)
+                    tls.settimeout(remaining())
+                    tls.do_handshake()
                 b=time.monotonic()
                 stage='HTTPS 首字节'
                 tls.settimeout(remaining())
                 tls.sendall((method+' '+target+' HTTP/1.1\r\nHost: '+u.netloc+
                              '\r\nUser-Agent: '+USER_AGENT+'\r\nConnection: close\r\n\r\n').encode('ascii'))
-                packet=read_exact(tls,1)
+                packet=read_exact(tls,1,remaining)
                 c=time.monotonic()
                 stage='HTTP 响应头'
                 while b'\r\n' not in packet and len(packet)<4096:
@@ -267,7 +273,7 @@ def request_via(port, address, method='HEAD', timeout=5, headers_only=False):
                 code=int(status[1])
                 if method=='GET' and not headers_only:
                     stage='HTTPS 响应正文'
-                    packet=_read_get_response(tls,packet,code,remaining)
+                    packet=_read_get_response(tls,packet,code,remaining,header_only=bool(cancel and code!=200))
                 return code,dict(connect_ms=round((a-start)*1000,1),tls_ms=round((b-a)*1000,1),
                                   wait_ms=round((c-b)*1000,1),ttfb_ms=round((c-start)*1000,1)),packet
     except StageError:raise
@@ -416,8 +422,15 @@ def probe(address,dns_host='example.org',timeout=6,fallback=''):
             if code==204:
                 https=dict(ok=True,message='HTTPS '+ '，'.join(attempts),ms=elapsed(http_start),fallback=bool(i))
                 break
-        except Exception as ex:attempts.append(label+'站 '+detail(ex))
+        except Exception as ex:
+            attempts.append(label+'站 '+detail(ex))
+            if isinstance(ex,StageError) and '证书' in str(ex):
+                # An alternate connectivity target must not hide a certificate failure.
+                https=dict(ok=False,message='HTTPS '+'，'.join(attempts),ms=elapsed(http_start))
+                break
     else:https=dict(ok=False,message='HTTPS '+'，'.join(attempts),ms=elapsed(http_start))
+    https.update(primary_ok=https['ok'] and not https.get('fallback',False),
+                 fallback_attempted=len(attempts)>1)
     start=time.monotonic()
     try:
         dns_probe(dns_host,timeout)

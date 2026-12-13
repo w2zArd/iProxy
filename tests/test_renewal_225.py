@@ -19,7 +19,8 @@ class Verification(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.s=s=f.s
-        s.main.update(enabled='1',ipinfo_enabled='0')
+        # Preserve the original single-target regression contract; new defaults have separate tests.
+        s.main.update(enabled='1',ipinfo_enabled='0',test_fallback_auto='0')
         s.state.update(healthy=True)
         self.enterContext(patch.object(service.STOP,'wait',return_value=False))
 
@@ -146,6 +147,22 @@ class Verification(unittest.TestCase):
         ok=self.health([204])
         self.assertTrue(ok['healthy'])
         self.assertEqual(ok['last_interruption'],fail['last_interruption'])
+
+    def test_default_backup_preserves_sessions_and_both_fail_lock(self):
+        self.s.main.pop('test_fallback_auto',None)
+        initial=self.ordinary()
+        ok=self.health([503,204])
+        self.assertTrue(ok['healthy'])
+        self.assertTrue(ok['checks']['https']['fallback'])
+        self.assertEqual(ok['connected_at'],initial['connected_at'])
+        self.assertFalse(ok['forwarding_locked'])
+        self.assertNotIn('close',self.f.starts)
+        fail=self.health([503,503,503,503])
+        self.assertFalse(fail['healthy'])
+        self.assertTrue(fail['forwarding_locked'])
+        self.assertTrue(fail['checks']['rechecked'])
+        self.assertIn('503',fail['last_interruption'])
+        self.assertEqual(self.f.starts.count('close'),1)
 
     def test_unprotected_socks_does_not_delete_connections_due_to_health_site(self):
         self.s.main['transparent']='0'

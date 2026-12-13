@@ -233,6 +233,7 @@ class RealSupervisor(unittest.TestCase):
         self.enterContext(patch.object(service.firewall,'intact',return_value=True))
         applied=self.enterContext(patch.object(service.firewall,'apply'))
         s=service.Supervisor()
+        s.exit_detector=None
         s.child=core.proc
         s.config=s.loaded_config=core.cfg
         s.token=core.token

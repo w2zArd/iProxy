@@ -25,9 +25,10 @@ import regional
 import switching
 import observability
 import exit_guard
+import exit_race
 import hotapply
 from app_meta import runtime_name, VERSION as APP_VERSION
-from policy import apply_clients, build, flag, ConfigError, SelectionError, DEFAULT_TEST
+from policy import apply_clients, build, flag, ConfigError, SelectionError, DEFAULT_TEST, health_fallback
 
 BASE=Path('/usr/share/iproxy')
 CORE=Path('/usr/libexec/iproxy/mihomo')
@@ -364,6 +365,7 @@ class Supervisor:
         self.core_started_wall=0
         self.connected_wall=0
         self.observer=telemetry.Observer()
+        self.exit_detector=exit_race.Detector()
         self.exit_auto_key=None
         self.exit_auto_generation=0
         self.exit_wait_paths=False
@@ -402,7 +404,14 @@ class Supervisor:
 
     def interruption(self,reason):
         # Keep only local diagnostic labels. Never persist IPs, URLs or keys here.
-        self.state['last_interruption']=time.strftime('%Y-%m-%d %H:%M:%S')+' · '+str(reason)[:200]
+        label=safe_log(str(reason))[:200]
+        self.state['last_interruption']=time.strftime('%Y-%m-%d %H:%M:%S')+' · '+label
+        events=self.state.setdefault('interruptions',[])
+        checks=self.state.get('checks') or {}
+        events.append(dict(stamp=int(time.time()),reason=label,mode=self.main.get('kill_mode','global'),
+            https=checks.get('https',{}).get('ok'),dns=checks.get('dns',{}).get('ok'),
+            route_generation=self.state.get('diagnostic_run'),core_started_at=self.core_started_wall))
+        del events[:-50]
 
     def strict_gate(self):
         if not flag(self.main,'strict_exit'):
@@ -525,10 +534,14 @@ class Supervisor:
         self.strict_status()
         self.state['guard']=firewall.active()
         self.state['forwarding_locked']=self.mode=='lock'
+        self.state['kill_mode']=self.main.get('kill_mode','global')
+        if self.exit_detector is not None:self.state['exit_detection']=self.exit_detector.status()
         self.state['updated']=read(CACHE/'last')
         now=time.time()
         if self.state['running'] and self.state.get('healthy') and not self.state.get('strict_exit',{}).get('blocked'):
             if not self.connected_wall:self.connected_wall=now
+            events=self.state.get('interruptions') or []
+            if events and 'recovered_at' not in events[-1]:events[-1]['recovered_at']=int(now)
         else:self.connected_wall=0
         self.state['core_started_at']=self.core_started_wall if self.state['running'] else 0
         self.state['connected_at']=self.connected_wall
@@ -644,6 +657,8 @@ class Supervisor:
         prior_interval=self.strict_interval()
         self.main=cfg['main']
         self.active_settings=cfg
+        if any(old.get(k)!=self.main.get(k) for k in exit_race.FIELDS):
+            self.clear_auto_exit()
         x=self.state.get('exit_ip') or {}
         if flag(self.main,'ipinfo_enabled',True)!=flag(old,'ipinfo_enabled',True):
             self.info_epoch+=1
@@ -850,12 +865,13 @@ class Supervisor:
                 self.state['dns_quality']=self.dns_quality.status()
             if error:
                 detail=str(error) if isinstance(error,monitor.ProbeFailure) else '检测任务未完成'
+                self.state['checks']=checks
                 if self.mode=='live' and self.state.get('healthy'):self.interruption(detail)
                 self.fail+=1
                 self.window.clear()
                 self.state.pop('request_latency',None)
                 self.state['metrics']={'failures':self.fail}
-                self.next_health=now+8
+                self.next_health=now+min(60,8*2**min(self.fail-1,3))
                 if self.strict_gate() is not None:
                     # Revoke forwarding immediately. Repeated health failures must
                     # not erase an independent IP result or cancel its retry timer.
@@ -1018,6 +1034,7 @@ class Supervisor:
 
     def clear_auto_exit(self):
         # Drop results and in-flight generations immediately on loss or route change.
+        if self.exit_detector is not None:self.exit_detector.cancel()
         self.exit_auto_key=None
         self.exit_auto_generation+=1
         self.info_geo={}
@@ -1062,6 +1079,7 @@ class Supervisor:
         # not wait behind a slow scan. A pending manual request also takes
         # priority over a periodic read of an already known path.
         if 'exitip_auto' in self.jobs or ('paths' in self.jobs and not strict and not self.exit_request):return
+        if self.exit_detector is not None and any(k in self.jobs for k in ('health','ipinfo','media','switch','test')):return
         if self.single_session():
             self.probe_pause.set()
             if self.probe_busy.is_set() or any(k in self.jobs for k in ('health','ipinfo','switch','media')):return
@@ -1075,14 +1093,27 @@ class Supervisor:
         info=dict(running=True,healthy=bool(self.state.get('healthy')))
         if strict:info['strict_probe']=True
         self.exit_retry_at=0
+        stale=(self.state.get('exit_ip') or {}).get('last_observation')
         self.state['exit_ip']=dict(pending=True,check_id=self.exit_id,stamp=int(time.time()),failures=self.exit_failures)
+        if stale:self.state['exit_ip']['last_observation']=stale
         # A second attempt is only for a transient transport/5xx failure while
         # an approval is still fresh. Never re-roll a real (changed) address.
         confirm=(strict and self.mode=='live' and info['healthy'] and flag(self.main,'confirm_retry',True)
                  and self.strict.allowed(key,self.strict_interval()+12))
         expires=(self.strict.observed_at+self.strict_interval()+12) if confirm else 0
+        detector=self.exit_detector
+        config=dict(self.main)
+        single=self.single_session()
+        capacity=None
+        if self.capacity:
+            caps=[v['sessions'] for v in self.capacity.limits.values() if v.get('sessions')]
+            if caps:capacity=max(1,min(caps)-self.capacity.reserve-1)
+            if self.capacity.quiet:capacity=1
         def query():
             try:
+                if detector is not None:
+                    result=detector.lookup(config,single,lambda:generation==self.exit_auto_generation and not STOP.is_set(),capacity=capacity)
+                    return generation,key,result
                 result=exitip.lookup(True,info)
                 if (confirm and not result.get('ok') and result.get('retryable')
                         and not STOP.wait(.35) and generation==self.exit_auto_generation
@@ -1127,6 +1158,8 @@ class Supervisor:
 
     def schedule_exit_retry(self,result):
         self.exit_failures+=1
+        previous=self.info_geo
+        stale=(self.state.get('exit_ip') or {}).get('last_observation')
         self.info_geo={}
         self.state.pop('ipinfo',None)
         self.info_epoch+=1
@@ -1135,9 +1168,12 @@ class Supervisor:
             gate.invalidate(result.get('message','公网出口检测失败')+'，保持锁定')
         delay=self.strict_period() if gate is not None else (
             observability.retry_seconds(self.main) if flag(self.main,'auto_exitip',True) else 0)
+        if self.exit_detector is not None and delay:delay=min(900,delay*2**min(self.exit_failures-1,4))
         self.exit_retry_at=time.monotonic()+delay if delay else 0
         self.state['exit_ip']=dict(result,check_id=self.exit_id,stamp=int(time.time()),failures=self.exit_failures,
             retry_at=int(time.time())+delay if delay else None,retry_seconds=delay)
+        if previous.get('ok'):stale=dict(geo=previous.get('geo'),stamp=previous.get('stamp'))
+        if stale:self.state['exit_ip']['last_observation']=stale
         if gate is not None:self.strict_status()
 
     def info_target(self):
@@ -1174,10 +1210,21 @@ class Supervisor:
             return
         self.state['ipinfo']={'pending':True}
         if not self.state.get('healthy') or self.need_close or 'ipinfo' in self.jobs:return
-        if self.single_session() and any(job in self.jobs for job in ('switch','test','health','exitip_auto','media')):return
+        if (self.exit_detector is not None or self.single_session()) and any(job in self.jobs for job in ('switch','test','health','exitip_auto','media')):return
+        detector=self.exit_detector
+        if detector is not None and not detector.metadata_reserve(self.main):
+            self.state['ipinfo']=dict(ok=False,message='IPinfo 检测额度或冷却限制')
+            return
         def fetch():
-            try:return target,exitip.ipinfo(target[-1])
-            except Exception:return target,dict(ok=False,message='IPinfo 查询未完成')
+            try:data=exitip.ipinfo(target[-1])
+            except Exception:data=dict(ok=False,message='IPinfo 查询未完成')
+            if detector is not None:
+                detector.metadata_finish(data)
+                if not data.get('ok') and target==self.info_target() and detector.metadata_reserve(self.main,'ipsb'):
+                    fallback=exitip.geo_fallback(target[-1],data.get('message','IPinfo 暂不可用'))
+                    detector.metadata_finish(fallback,'ipsb')
+                    if fallback.get('ok'):data=fallback
+            return target,data
         self.info_job_target=target
         self.job('ipinfo',fetch)
 
@@ -1186,7 +1233,7 @@ class Supervisor:
         target,data=value
         if (target!=self.info_target() or not flag(self.main,'ipinfo_enabled',True)
                 or data.get('ok') and data.get('ip')!=target[-1]):return
-        ttl=3600 if data.get('ok') or data.get('limited') else 300
+        ttl=data.get('retry_after',3600) if data.get('limited') else 3600 if data.get('ok') else 300
         expiry=time.monotonic()+ttl
         if data.get('limited'):self.info_limited_until=expiry
         import exitip
@@ -1195,6 +1242,7 @@ class Supervisor:
 
     def start_health(self,now,timeout):
         if now<self.next_health or 'health' in self.jobs or self.need_close:return
+        if self.exit_detector is not None and any(k in self.jobs for k in ('exitip_auto','ipinfo','media')):return
         if self.single_session():
             self.probe_pause.set()
             if self.probe_busy.is_set() or any(k in self.jobs for k in ('exitip_auto','ipinfo','switch','media')):return
@@ -1207,14 +1255,15 @@ class Supervisor:
             if self.strict is None:return True
             return self.strict.allowed(self.strict_route(),self.strict_interval()+12)
         self.job('health',verified_health,self.main.get('test_url') or DEFAULT_TEST,
-                 self.main.get('dns_test_host') or 'example.org',timeout,self.main.get('test_fallback',''),confirm)
+                 self.main.get('dns_test_host') or 'example.org',timeout,health_fallback(self.main),confirm)
 
     def check_deadlines(self,now,timeout):
         # Expire only a stalled diagnostic, never restart a running core for it.
-        for name,limit in (('health',3*timeout+16),('exitip_auto',12),('ipinfo',8),('paths',9)):
+        for name,limit in (('health',3*timeout+16),('exitip_auto',exit_race.ROUND+3 if self.exit_detector is not None else 12),('ipinfo',12 if self.exit_detector is not None else 8),('paths',9)):
             if now-self.jobs.get(name,now)<=limit:continue
             self.jobs.pop(name,None)
             self.worker_ids.pop(name,None)
+            if name=='exitip_auto' and self.exit_detector is not None:self.exit_detector.cancel()
             if name=='ipinfo':
                 target=self.info_job_target
                 if target:self.finish_ipinfo((target,dict(ok=False,message='IPinfo 检测超时')),None)
@@ -1347,7 +1396,8 @@ class Supervisor:
         if priority:self.probe_pause.set()
         else:self.probe_pause.clear()
         if (self.switcher and not any(x in self.jobs for x in ('switch','test','config'))
-                and not (RUN/'probe').exists() and not priority):
+                and not (RUN/'probe').exists() and not priority
+                and not (self.exit_detector is not None and any(k in self.jobs for k in ('health','exitip_auto','ipinfo','media','close')))):
             cap=self.state.get('capacity',{}) if self.state.get('healthy') else {'unknown':True}
             task=self.switcher.schedule(now,cap)
             if task:
@@ -1364,7 +1414,8 @@ class Supervisor:
                 self.state['switching']=self.switcher.status()
         if (flag(self.main,'stream') and flag(self.main,'stream_check') and now>=self.next_media
                 and self.state.get('healthy') and not (self.capacity and self.capacity.quiet)
-                and not (single and (priority or 'test' in self.jobs or 'switch' in self.jobs))):
+                and not (single and (priority or 'test' in self.jobs or 'switch' in self.jobs))
+                and not (self.exit_detector is not None and any(k in self.jobs for k in ('health','exitip_auto','ipinfo','switch','test','close')))):
             self.job('media',monitor.media_test,self.token,self.config,self.delay)
         # Approval or a fresh matching result can unlock only after health and path checks.
         if self.strict_gate() is not None and self.strict_status() and self.state.get('healthy') and self.mode!='live':
@@ -1414,6 +1465,35 @@ def action(cmd):
     if cmd=='standalone_probe':
         import standalone
         return standalone.start(sys.modules[__name__])
+    if cmd=='dnsclear':
+        import dns_cache
+        import monitor
+        params=json.loads(os.read(0,1024) or b'{}')
+        if not isinstance(params,dict) or params.get('scope') not in dns_cache.SCOPES:
+            return dict(ok=False,message='清理范围无效')
+        with (RUN/'dns-maintenance.lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return dict(ok=False,message='已有 DNS 缓存清理请求，请稍后重试')
+            def core():
+                def after():return json.loads(read(STATUS,'{}')) if busy() else {}
+                before=after()
+                cfg=json.loads(read(RUN/'config.yaml','{}')) if before.get('running') else {}
+                return dns_cache.core(before,cfg,monitor.api,after)
+            return dns_cache.clear(params['scope'],core,dns_cache.router)
+    if cmd=='connections':
+        import connection_details
+        import monitor
+        params=json.loads(os.read(0,4096) or b'{}')
+        if not isinstance(params,dict):return dict(ok=False,message='筛选参数无效')
+        if not busy():return dict(ok=False,message='正式核心未运行，暂无连接明细')
+        # One detail request at a time. No polling from the supervisor or stored browsing history.
+        with (RUN/'connection-details.lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return dict(ok=False,message='另一个连接明细请求正在读取，稍后重试')
+            before=json.loads(read(STATUS,'{}'))
+            cfg=json.loads(read(RUN/'config.yaml','{}'))
+            def after():return json.loads(read(STATUS,'{}')) if busy() else {}
+            return connection_details.snapshot(before,cfg,params.get('path','all'),params.get('query',''),monitor.api,telemetry.rows,after)
     if cmd=='logs':return dict(text=read(RUN/'core.log')[-64000:])
     if cmd=='interfaces':return observability.interfaces()
     if cmd=='catalog':return catalog(json.loads(os.read(0,8192) or b'{}'))

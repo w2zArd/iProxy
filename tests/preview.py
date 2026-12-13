@@ -8,7 +8,7 @@ html="""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>iProxy 2.2.7-r1 · 离线交互预览</title>
+<title>iProxy 2.2.9-r1 · 离线交互预览</title>
 <style>
 body{margin:0;padding:18px 12px 30px;background:#0a121b;font:14px/1.5 Arial,"Microsoft YaHei",sans-serif;color:#e5eef6}
 main{max-width:1000px;margin:0 auto}
@@ -21,7 +21,7 @@ main{max-width:1000px;margin:0 auto}
 @media(max-width:600px){body{padding:8px 5px}.demo-top{padding:8px}}
 </style></head>
 <body><main>
-<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.7-r1</div>
+<div class="demo-top"><div><div><span class="demo-tag">离线预览</span>iProxy 2.2.9-r1</div>
 <div class="demo-desc">数据均为模拟。将鼠标移到「公网出口」的提示上查看建议，点击「伪装检测」查看明细。请勿输入真实订阅或密码。</div></div>
 <div><button id="retry" type="button">模拟严格出口重试</button> <button id="geoFallback" type="button">模拟 IPinfo 限流</button> <button id="check" type="button">模拟 DNS 超时</button> <button id="fault" type="button">模拟核心退出</button> <button id="reset" type="button">重置示例</button></div></div>
 <div class="demo-top" style="justify-content:flex-start"><label for="example">伪装检测示例</label>
@@ -59,6 +59,8 @@ let fetch=async url=>{
     if(url==='offline')return {ok:true,json:async()=>({...geo})};
     throw new Error('演示仅提供离线样本');
 };
+st.exit_detection={ipify:{requests:14,hourly:8,successes:13,failures:1,canceled:0,ms:680,cooldown:0,last:'通过'},aws:{requests:6,hourly:4,successes:2,failures:1,canceled:3,ms:920,cooldown:0,last:'竞速取消'},ipsb:{requests:3,hourly:3,successes:1,failures:2,canceled:0,ms:1400,cooldown:45,last:'HTTP 429'}};
+st.interruptions=[{stamp:now-120,reason:'模拟 HTTPS / DNS 检测超时',mode:'global',recovered_at:now-93}];
 let stopped=false,failedDNS=false,exampleMode='warning';
 let dnsPreviewKey=null;
 function reroute(){
@@ -87,7 +89,7 @@ function reroute(){
         st.last_interruption=new Date().toTimeString().slice(0,8)+' · DNS 检测超时';
         if(c.confirm_retry!=='0')st.last_check_retry='DNS 复试仍然超时';
     }
-    const dnsKey=JSON.stringify([live,st.groups.map(g=>g.id),c.dns,c.dns_fallback,c.dns_optimize,c.dns_consistency,c.dns_quality_mode]);
+    const dnsKey=JSON.stringify([live,st.groups.map(g=>g.id),c.dns,c.dns_fallback,c.dns_optimize,c.dns_consistency,c.dns_quality_mode,c.dns_cache_size]);
     let samples=dnsPreviewKey===null?dnsDemoSamples:dnsPreviewKey===dnsKey?st.dns_quality.samples:[];
     if(live&&dnsPreviewKey!==null){const d=st.checks.dns;samples=[...samples,{stamp:st.checks.stamp,ms:d.ms,ok:d.ok,timeout:!d.ok}].slice(-40);}
     st.dns_quality=live?dnsDemo(c,samples):{};

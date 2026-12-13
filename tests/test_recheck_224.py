@@ -42,6 +42,7 @@ class Recheck(unittest.TestCase):
                  for role, names in [('main', ['m1', 'm2']), ('post', ['p'])]}
         with patch.object(service, 'main_config', return_value=main):
             self.s = s = service.Supervisor()
+        s.exit_detector=None  # Legacy single-provider timing fixture; race tested separately.
         with patch.object(bootstrap, 'local_ips', return_value=set()):
             s.config = policy.build(main, pools, 'fixture')
         s.child = Mock(pid=None)
