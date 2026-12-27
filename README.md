@@ -12,7 +12,7 @@ iProxy 是面向 iStoreOS 的 LuCI 代理管理和网络监控插件。
 | 软件包 | `luci-app-iproxy` |
 | 管理入口 | 服务 → iProxy，路径为 `/cgi-bin/luci/admin/services/iproxy` |
 | 代理核心 | Mihomo v1.19.34，Linux amd64-v1 |
-| 许可证 | iProxy 自有代码采用 [MIT](LICENSE)。Mihomo 和规则数据保留各自的[第三方许可](NOTICE) |
+| 许可证 | iProxy 自有代码采用 [MITNC](LICENSE)。Mihomo 和规则数据保留各自的[第三方许可](NOTICE) |
 
 ## 主要功能
 
